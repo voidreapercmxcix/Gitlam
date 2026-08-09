@@ -4,11 +4,13 @@ A standalone, un-gated, GitKraken-style git GUI. It's a thin visual shell over t
 git CLI: poll git, render the output, and give you buttons that run git commands.
 Git does the work — this is just the cockpit around it.
 
-## Why this exists
+## Why this exis
 
-Good git GUIs shouldn't put basic, everyday power behind a subscription. Gitlam is
-a small, local, no-account, no-paywall desktop client that does the graph, the
-staging, the diffs, and the commands — for free, on your own machine.
+GitKraken paywalls basic, everyday power behind a subscription. Gitlam is a small,
+local, no-account, no-paywall alternative that does the graph, the staging, the
+diffs, and the commands — for free, on your own machine. GitHub Desktop, gitg,
+and Gittyup are also free and worth a look; Gitlam is the one shaped around my
+workflow (KDE-native, clear-locks button, optional local-LLM assistant).
 
 > It's my "fuck you" to GitKraken and its dumb-arse paywalls on GUI/bash commands.
 > — James
