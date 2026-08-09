@@ -1,1 +1,145 @@
 # Gitlam
+
+A standalone, un-gated, GitKraken-style git GUI. It's a thin visual shell over the
+git CLI: poll git, render the output, and give you buttons that run git commands.
+Git does the work — this is just the cockpit around it.
+
+## Why this exists
+
+Good git GUIs shouldn't put basic, everyday power behind a subscription. Gitlam is
+a small, local, no-account, no-paywall desktop client that does the graph, the
+staging, the diffs, and the commands — for free, on your own machine.
+
+> It's my "fuck you" to GitKraken and its dumb-arse paywalls on GUI/bash commands.
+> — James
+
+That's the honest motivation. Everything here runs locally against your repos with
+no login, no trial, and no gated features.
+
+## What it does
+
+**Commit graph (top).** A real DAG parsed from `git log --all --parents`, with
+lane assignment, coloured nodes and merge/branch edges, and branch/tag/HEAD chips.
+Each commit row is expandable — click the triangle to reveal its changed files
+indented underneath.
+
+**Working-tree (WIP) node.** When the working tree is dirty, a hollow amber node
+appears at the top of the graph. Expand it to see your changed files, each with a
+checkbox: ticked = staged. The checkboxes are the single source of truth for what
+gets committed.
+
+**Commit detail + diffs (right).** Selecting a commit shows its message, author,
+date, parents, and file list. Clicking a file shows just that file's diff, with
+syntax highlighting — additions green, deletions red, hunks cyan, headers bold.
+
+**Commit composer (right).** Write a summary and description, then commit. Commit
+commits **only what's staged** (no blanket `git add -A`). `Stage all` / `Unstage
+all` buttons just tick/untick everything.
+
+**Git-scoped terminal (bottom-left).** A prompt that runs `git …` commands only and
+streams their output live. Not a full shell — anything that isn't `git` is refused.
+
+**Toolbar.** Fetch, pull, push, commit, branch, checkout, merge, stash, pop, undo,
+redo, plus Refresh. Every action re-renders the panes when it finishes
+(poll-on-action; no timers, no file watchers).
+
+**Right-click menus.** Context menus on every tree item, built to grow:
+
+- Working-tree node → Commit, Stage all, Unstage all, Discard changes.
+- Working-tree file → Stage/Unstage, Discard file, Open, Copy path.
+- Past commit → Copy SHA, Copy message, View diff.
+
+Destructive actions (Discard) always confirm first. "Discard changes" reverts
+tracked files only and leaves untracked files alone, so it can't wipe new files
+you haven't committed yet.
+
+## Clear locks — the point of the app
+
+A dedicated **Clear locks** button removes stale `*.lock` files from `.git` (the
+thing that leaves a repo wedged after a crash). It's guarded: it refuses if Gitlam
+is mid-command or if another `git` process is touching the repo, and it asks for
+confirmation before deleting.
+
+By design, clearing locks is **button-only**. It is not a git verb, so it is
+absent from the git terminal, and it is excluded from the AI — clearing a lock
+needs the human judgement that nothing legitimate is running.
+
+## The AI assistant (optional)
+
+The bottom-right pane is a natural-language git assistant. You type plain English;
+a local model turns it into git commands. Every command runs through the
+`lmstudio-commander` gate — the same gate LM Studio uses — so there is no path to a
+raw shell around it.
+
+The assistant is constrained to **safe** git verbs (status, log, diff, branch,
+checkout, merge, stash, add, commit, fetch, pull, push). It **cannot** discard
+changes, reset, rebase, revert, cherry-pick, amend, force-push, or clear locks —
+those stay human-only, behind buttons and confirm dialogs.
+
+The four non-AI panes need nothing external. The assistant only works when LM
+Studio's local server is running (Developer tab → server, port `1234`) with a
+tool-capable model loaded; otherwise it just says so.
+
+## Requirements
+
+- Linux with `git` on `PATH`.
+- Python 3.10+.
+- PyQt6 (`pip install --user PyQt6`).
+- *(AI pane only)* LM Studio with its local server on, plus the
+  `lmstudio-commander` MCP server.
+
+## Install & run
+
+```bash
+pip install --user PyQt6
+python3 gitlam.py [/path/to/repo]
+```
+
+With no argument, Gitlam opens the repo in the current directory (or the folder it
+lives in), and otherwise prompts you to pick one. Use **Open Repo…** to switch
+repos at any time.
+
+If you use the AI pane, set the two paths near the top of `gitlam.py` to match your
+machine:
+
+```python
+COMMANDER_PY  = ".../lmstudio-commander/.venv/bin/python"
+COMMANDER_ARGS = ["-m", "lmstudio_commander"]
+LMSTUDIO_BASE = "http://localhost:1234/v1"
+```
+
+## How it works
+
+Gitlam is one file. It never reimplements git — it shells out and renders:
+
+- **Reads** (log, show, status, diff) run synchronously via `subprocess` and feed
+  the graph, detail pane, and file tree.
+- **Actions** (pull, push, commit, …) and the terminal run through `QProcess` so
+  output streams live into the terminal pane.
+- **The graph** is a single custom-painted widget. Commit rows carry lane
+  snapshots; file rows are inserted beneath expanded commits; edges are drawn
+  between consecutive commit rows and span straight through any file rows in
+  between.
+- **The AI pane** spawns its own `lmstudio-commander` instance over MCP stdio and
+  runs a tool-calling loop against LM Studio, exposing a single gated `git` tool.
+
+## Verifying
+
+`_smoke_test.py` runs the whole thing headless (offscreen Qt, no display): lane
+layout, a real render, repo load, the expandable tree, staging, the diff view, the
+commit rules, the AI allowlist, and context-menu plumbing.
+
+```bash
+python3 _smoke_test.py
+```
+
+## Roadmap
+
+The right-click menus are a framework, not a fixed set. Natural next additions:
+per-verb history operations (reset/rebase/revert/amend/cherry-pick) as human-only,
+confirm-gated menu items; interactive rebase; per-hunk staging; and diff-side
+language syntax highlighting.
+
+## License
+
+Personal project by James. Use it, hack on it, make it yours.

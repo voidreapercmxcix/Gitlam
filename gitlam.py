@@ -1563,9 +1563,15 @@ class MainWindow(QMainWindow):
         elif isinstance(item, FileRow):
             if item.kind == "workdir_file":
                 toggle = "Unstage" if item.staged else "Stage"
+                # Untracked files can only be "discarded" by removal — label it
+                # honestly and send it to Trash, not a hard delete.
+                discard_label = (
+                    "Delete untracked file (to Trash)…" if item.untracked
+                    else "Discard changes…"
+                )
                 entries = [
                     (toggle, lambda: self._on_toggle_stage(item.path), False),
-                    ("Discard file", lambda: self._discard_file(item), True),
+                    (discard_label, lambda: self._discard_file(item), True),
                     ("Open", lambda: self._open_file(item.path), False),
                     ("Copy path", lambda: self._copy(item.path), False),
                 ]
@@ -1601,17 +1607,54 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._toast(f"Could not open the file: {exc}")
 
+    def _trash(self, abs_path: str) -> bool:
+        """Move a file to the desktop Trash (recoverable). True on success."""
+        try:
+            r = subprocess.run(
+                ["gio", "trash", abs_path],
+                capture_output=True, text=True, timeout=15,
+            )
+            return r.returncode == 0
+        except Exception:
+            return False
+
     def _discard_file(self, fr: FileRow) -> None:
-        if not self._confirm(
-            "Discard file",
-            f"Discard all changes to:\n\n  {fr.path}\n\nThis cannot be undone.",
-        ):
-            return
         if fr.untracked:
-            run_git(self.repo, ["clean", "-f", "--", fr.path])
+            # Untracked: the file only exists on disk, so discarding = removing
+            # it. Send it to Trash so it is recoverable, and be explicit.
+            if not self._confirm(
+                "Delete untracked file",
+                f"'{fr.path}' is a new, untracked file — it has never been "
+                "committed. Discarding it removes it from disk.\n\nIt will be "
+                "moved to Trash (recoverable). Continue?",
+            ):
+                return
+            abs_path = os.path.join(self.repo, fr.path)
+            if self._trash(abs_path):
+                self.terminal._append(f"[discard] moved to Trash: {fr.path}\n")
+            elif self._confirm(
+                "Trash unavailable",
+                "Could not move the file to Trash. Permanently delete "
+                f"'{fr.path}' from disk instead? This cannot be undone.",
+            ):
+                try:
+                    os.remove(abs_path)
+                    self.terminal._append(f"[discard] deleted: {fr.path}\n")
+                except OSError as exc:
+                    self._toast(f"Could not delete the file: {exc}")
+                    return
+            else:
+                return
         else:
+            # Tracked: revert edits back to HEAD. The file is kept on disk.
+            if not self._confirm(
+                "Discard changes",
+                f"Revert all changes to:\n\n  {fr.path}\n\nThe file is kept; "
+                "your edits since the last commit are lost. Continue?",
+            ):
+                return
             run_git(self.repo, ["restore", "--staged", "--worktree", "--", fr.path])
-        self.terminal._append(f"[discard] {fr.path}\n")
+            self.terminal._append(f"[discard] reverted: {fr.path}\n")
         self.refresh()
 
     def _discard_all(self) -> None:
