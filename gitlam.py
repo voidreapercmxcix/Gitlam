@@ -1290,6 +1290,12 @@ class MainWindow(QMainWindow):
         outer.addWidget(top)
         outer.addWidget(bottom)
         outer.setSizes([520, 260])
+
+        # 6px grab zone per handle; the visible 1px line is drawn by the app
+        # stylesheet (SPLITTER_QSS) centred inside that width.
+        for sp in (top, right, bottom, outer):
+            sp.setHandleWidth(6)
+
         self.setCentralWidget(outer)
 
         # Toolbar for streamed actions -------------------------------------
@@ -1701,9 +1707,22 @@ def resolve_repo(argv: list[str]) -> Optional[str]:
     return None
 
 
+# Pane separators: each splitter handle is 6px wide (comfortable to grab) with a
+# 1px line centred inside it. Margins carve a 1px strip out of the 6px handle;
+# the rest of the handle stays transparent. One place, hardcoded — not a theme.
+SPLITTER_QSS = (
+    "QSplitter::handle { background-color: transparent; }"
+    "QSplitter::handle:horizontal { margin: 0px 2px 0px 3px;"
+    " background-color: #4a4a4a; }"
+    "QSplitter::handle:vertical { margin: 2px 0px 3px 0px;"
+    " background-color: #4a4a4a; }"
+)
+
+
 def main() -> None:
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setStyleSheet(SPLITTER_QSS)
 
     repo = resolve_repo(sys.argv)
     if repo is None:
