@@ -127,6 +127,16 @@ finally:
     if os.path.exists(tmp_abs):
         os.remove(tmp_abs)
 
+# 11) Pane separators: stylesheet applies cleanly, handles are 6px, renders OK.
+app.setStyleSheet(G.SPLITTER_QSS)
+outer = win.centralWidget()          # the outer vertical splitter
+assert outer.handleWidth() == 6, outer.handleWidth()
+top = outer.widget(0)                # top horizontal splitter (graph | right)
+assert top.handleWidth() == 6, top.handleWidth()
+assert "#4a4a4a" in G.SPLITTER_QSS and "QSplitter::handle" in G.SPLITTER_QSS
+win.grab()                           # re-render whole window with the QSS applied
+print("pane separators: OK (handleWidth=6, line #4a4a4a)")
+
 if errors:
     print("PAINT/RUNTIME ERRORS:\n" + "\n".join(errors))
     sys.exit(1)
