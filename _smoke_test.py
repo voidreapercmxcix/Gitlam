@@ -31,6 +31,21 @@ assert len(rows) == 4 and len(rows[0].lanes_after) >= 2
 print("layout_graph: OK (%d rows, max lanes=%d)" % (
     len(rows), max(len(r.lanes_after) for r in rows)))
 
+# 1b) Lane colours: a branch keeps one colour tip-to-root, the side branch
+#     gets a different one, and colours never depend on hash() salting.
+by_sha = {r.commit.sha: r for r in rows}
+assert by_sha["m3"].color == by_sha["c1"].color == by_sha["root"].color, \
+    "first-parent chain must share one colour"
+assert by_sha["b2"].color != by_sha["m3"].color, "side branch needs its own colour"
+assert G.layout_graph(commits)[0].color == rows[0].color
+assert G.lane_color(3).name() == G.LANE_COLORS[3]
+# merge row: the lane opened for the second parent is marked as starting at
+# the node (not passing through from above).
+m3 = by_sha["m3"]
+j = m3.lanes_after.index("b2")
+assert j >= len(m3.lanes_before) or m3.lanes_before[j] != "b2"
+print("lane colours: OK (stable, one per branch, merge lane starts at node)")
+
 # 2) Real render of commit rows.
 app = QApplication.instance() or QApplication(sys.argv)
 win = G.MainWindow(HERE)

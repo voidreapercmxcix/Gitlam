@@ -47,15 +47,19 @@ import sys
 import urllib.request
 import urllib.error
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QProcess, QThread, pyqtSignal, QRectF, QPointF
+from PyQt6.QtCore import (
+    QObject, QPointF, QProcess, QRectF, QSize, Qt, QThread, pyqtSignal,
+)
 from PyQt6.QtGui import (
     QAction,
     QColor,
     QFont,
+    QFontDatabase,
     QFontMetrics,
+    QIcon,
+    QKeySequence,
     QPainter,
     QPainterPath,
     QPen,
@@ -65,8 +69,6 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
-    QDialog,
-    QDialogButtonBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -78,6 +80,7 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QTextEdit,
     QToolBar,
@@ -98,7 +101,8 @@ COMMANDER_ARGS = ["-m", "lmstudio_commander"]
 LMSTUDIO_BASE = "http://localhost:1234/v1"
 
 # Visual constants for the commit graph.
-ROW_H = 28          # pixels per commit row
+ROW_H = 28          # pixels per commit row (minimum; grows with the UI font)
+SHA_W = 64          # short-sha column width
 COL_W = 16          # horizontal spacing between graph lanes
 DOT_R = 5           # commit node radius
 GRAPH_PAD = 12      # left padding before the first lane
@@ -111,9 +115,35 @@ LANE_COLORS = [
 ]
 
 
-def lane_color(key: str) -> QColor:
-    """Deterministic colour for a lane, keyed by the sha it is carrying."""
-    return QColor(LANE_COLORS[hash(key) % len(LANE_COLORS)])
+def ui_font() -> QFont:
+    """The desktop's general UI font, at the user's size."""
+    return QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
+
+
+def mono_font() -> QFont:
+    """The desktop's fixed-width font (diffs, terminal, assistant)."""
+    return QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+
+
+def pane_title(text: str) -> QLabel:
+    """A thin, muted caption strip that names a pane."""
+    lab = QLabel(text.upper())
+    f = ui_font()
+    f.setPointSizeF(max(7.0, f.pointSizeF() - 1.5))
+    f.setBold(True)
+    f.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 108)
+    lab.setFont(f)
+    pal = lab.palette()
+    pal.setColor(pal.ColorRole.WindowText,
+                 pal.color(pal.ColorRole.PlaceholderText))
+    lab.setPalette(pal)
+    lab.setContentsMargins(2, 2, 2, 2)
+    return lab
+
+
+def lane_color(idx: int) -> QColor:
+    """Colour for a lane by its colour index (assigned when the lane opens)."""
+    return QColor(LANE_COLORS[idx % len(LANE_COLORS)])
 
 
 # --------------------------------------------------------------------------- #
@@ -132,10 +162,18 @@ class Commit:
 
 @dataclass
 class Row:
-    """A laid-out commit row: node column + a snapshot of active lanes below."""
+    """
+    A laid-out commit row: node column plus snapshots of the active lanes just
+    above and just below the node. Each lane carries the sha it is waiting to
+    draw next and a colour index that stays with the lane for its whole life,
+    so a branch keeps one colour from tip to root.
+    """
     commit: Commit
     col: int
+    color: int = 0                                           # node colour idx
+    lanes_before: list[Optional[str]] = field(default_factory=list)
     lanes_after: list[Optional[str]] = field(default_factory=list)
+    colors_after: list[int] = field(default_factory=list)   # parallel to lanes_after
     expanded: bool = False
 
 
@@ -236,50 +274,66 @@ def load_commits(repo: str, limit: int = 1000) -> list[Commit]:
 
 def layout_graph(commits: list[Commit]) -> list[Row]:
     """
-    Assign each commit a lane (column) and snapshot the active lanes below it.
+    Assign each commit a lane (column) and snapshot the active lanes around it.
 
     Classic lane-assignment: walk the commits top-to-bottom (newest first),
     keeping a list of "active lanes" where each entry holds the sha the lane is
     waiting to draw next. When we reach that commit it takes the lane; the lane
     is then handed to the commit's first parent, and extra parents (merges) open
-    new lanes. Drawing later compares consecutive rows' snapshots to connect the
-    dots.
+    new lanes. Every lane also carries a colour index, assigned once when the
+    lane opens and inherited by the first parent, so a branch is one colour.
+    Drawing later compares consecutive rows' snapshots to connect the dots.
     """
     lanes: list[Optional[str]] = []
+    colors: list[int] = []
+    next_color = 0
     rows: list[Row] = []
+
+    def open_lane(sha: str) -> int:
+        nonlocal next_color
+        if None in lanes:
+            j = lanes.index(None)
+        else:
+            j = len(lanes)
+            lanes.append(None)
+            colors.append(0)
+        lanes[j] = sha
+        colors[j] = next_color
+        next_color += 1
+        return j
 
     for c in commits:
         # Find (or open) this commit's column.
         if c.sha in lanes:
             col = lanes.index(c.sha)
         else:
-            col = lanes.index(None) if None in lanes else len(lanes)
-            if col == len(lanes):
-                lanes.append(None)
-            lanes[col] = c.sha
+            col = open_lane(c.sha)
+        color = colors[col]
 
         # Any other lane also waiting on this sha merges into `col`.
         for j in range(len(lanes)):
             if j != col and lanes[j] == c.sha:
                 lanes[j] = None
+        before = list(lanes)
 
         # Hand the lane to the first parent; open lanes for extra parents.
         if c.parents:
             lanes[col] = c.parents[0]
             for p in c.parents[1:]:
-                if p in lanes:
-                    continue
-                if None in lanes:
-                    lanes[lanes.index(None)] = p
-                else:
-                    lanes.append(p)
+                if p not in lanes:
+                    open_lane(p)
         else:
             lanes[col] = None
 
         while lanes and lanes[-1] is None:
             lanes.pop()
+            colors.pop()
 
-        rows.append(Row(commit=c, col=col, lanes_after=list(lanes)))
+        rows.append(Row(
+            commit=c, col=col, color=color,
+            lanes_before=before, lanes_after=list(lanes),
+            colors_after=list(colors),
+        ))
 
     return rows
 
@@ -369,8 +423,13 @@ class GraphView(QWidget):
         super().__init__()
         self.items: list = []                 # Row | FileRow
         self.selected = -1
+        self.hover = -1
+        self.head_sha: Optional[str] = None
         self.setMouseTracking(True)
-        self.setFont(QFont("monospace", 9))
+        self.setFont(ui_font())
+        self._mono = mono_font()
+        self._mono.setPointSize(self.font().pointSize())
+        self.row_h = max(ROW_H, QFontMetrics(self.font()).height() + 12)
         self._max_lanes = 1
 
     def set_items(self, items: list) -> None:
@@ -383,7 +442,7 @@ class GraphView(QWidget):
             self._max_lanes, max((r.col + 1 for r in commit_rows), default=1)
         )
         self.selected = -1
-        self.setMinimumHeight(len(items) * ROW_H + 8)
+        self.setMinimumHeight(len(items) * self.row_h + 8)
         self.updateGeometry()
         self.update()
 
@@ -395,18 +454,18 @@ class GraphView(QWidget):
         return GRAPH_PAD + col * COL_W + COL_W / 2
 
     def _row_y(self, i: int) -> float:
-        return i * ROW_H + ROW_H / 2
+        return i * self.row_h + self.row_h / 2
 
     def _triangle_rect(self, i: int) -> QRectF:
-        return QRectF(self._graph_px() + 2, i * ROW_H + 8, 12, 12)
+        return QRectF(self._graph_px() + 2, i * self.row_h + 8, 12, 12)
 
     def _checkbox_rect(self, i: int) -> QRectF:
         # file rows are indented; the checkbox sits at the indent.
-        return QRectF(self._graph_px() + 20, i * ROW_H + 8, 13, 13)
+        return QRectF(self._graph_px() + 20, i * self.row_h + 8, 13, 13)
 
     # -- interaction --------------------------------------------------------
     def mousePressEvent(self, e) -> None:  # noqa: N802
-        i = int(e.position().y() // ROW_H)
+        i = int(e.position().y() // self.row_h)
         if not (0 <= i < len(self.items)):
             return
         item = self.items[i]
@@ -431,23 +490,64 @@ class GraphView(QWidget):
         self.update()
         self.fileClicked.emit(item)
 
+    def mouseMoveEvent(self, e) -> None:  # noqa: N802
+        i = int(e.position().y() // self.row_h)
+        i = i if 0 <= i < len(self.items) else -1
+        if i != self.hover:
+            self.hover = i
+            self.update()
+
+    def leaveEvent(self, _e) -> None:  # noqa: N802
+        if self.hover != -1:
+            self.hover = -1
+            self.update()
+
     def contextMenuEvent(self, e) -> None:  # noqa: N802
         # QContextMenuEvent exposes pos()/globalPos() (not position()).
-        i = int(e.pos().y() // ROW_H)
+        i = int(e.pos().y() // self.row_h)
         if 0 <= i < len(self.items):
             self.selected = i
             self.update()
             self.contextRequested.emit(self.items[i], e.globalPos())
 
     # -- painting -----------------------------------------------------------
+    # -- colours ------------------------------------------------------------
+    # Everything that is "just text on a background" comes from the widget's
+    # palette so the graph matches the panes beside it on any KDE colour scheme.
+    # Only semantic colours (lanes, file status, HEAD/tag chips) are fixed.
+    def _pal(self) -> dict:
+        pal = self.palette()
+        base = pal.color(pal.ColorRole.Base)
+        text = pal.color(pal.ColorRole.Text)
+        hl = pal.color(pal.ColorRole.Highlight)
+        muted = QColor(text)
+        muted.setAlphaF(0.55)
+        faint = QColor(text)
+        faint.setAlphaF(0.18)
+        sel = QColor(hl)
+        sel.setAlphaF(0.22)
+        chip = QColor(text)
+        chip.setAlphaF(0.12)
+        hover = QColor(text)
+        hover.setAlphaF(0.06)
+        return {
+            "base": base, "text": text, "muted": muted, "faint": faint,
+            "sel": sel, "chip": chip, "hover": hover, "accent": hl,
+            "accent_text": pal.color(pal.ColorRole.HighlightedText),
+        }
+
     def paintEvent(self, _e) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         fm = QFontMetrics(self.font())
         w = self.width()
+        pal = self._pal()
+        p.fillRect(self.rect(), pal["base"])
 
+        if 0 <= self.hover < len(self.items) and self.hover != self.selected:
+            p.fillRect(0, self.hover * self.row_h, w, self.row_h, pal["hover"])
         if 0 <= self.selected < len(self.items):
-            p.fillRect(0, self.selected * ROW_H, w, ROW_H, QColor("#2c313c"))
+            p.fillRect(0, self.selected * self.row_h, w, self.row_h, pal["sel"])
 
         # Map each commit row to its item index, then draw edges between
         # consecutive commit rows (spanning any file rows between them).
@@ -455,6 +555,7 @@ class GraphView(QWidget):
         for a, b in zip(commit_idx, commit_idx[1:]):
             ra, rb = self.items[a], self.items[b]
             y0, y1 = self._row_y(a), self._row_y(b)
+            node_x = self._lane_x(ra.col)
             for j, sha in enumerate(ra.lanes_after):
                 if sha is None:
                     continue
@@ -464,17 +565,31 @@ class GraphView(QWidget):
                     tcol = rb.lanes_after.index(sha)
                 else:
                     continue
-                self._draw_edge(p, self._lane_x(j), y0, self._lane_x(tcol), y1, sha)
+                x1 = self._lane_x(tcol)
+                color = ra.colors_after[j]
+                # A lane that was already running above this row passes
+                # straight through; a lane that this node hands to one of its
+                # parents (first parent in `col`, extra parents on a merge)
+                # starts at the node itself.
+                passes = (
+                    j != ra.col
+                    and j < len(ra.lanes_before)
+                    and ra.lanes_before[j] == sha
+                )
+                if passes:
+                    self._draw_edge(p, self._lane_x(j), y0, x1, y1, color)
+                if sha in ra.commit.parents:
+                    self._draw_edge(p, node_x, y0, x1, y1, color)
 
         for i, item in enumerate(self.items):
             if isinstance(item, Row):
-                self._paint_commit(p, fm, w, i, item)
+                self._paint_commit(p, fm, w, i, item, pal)
             else:
-                self._paint_file(p, fm, w, i, item)
+                self._paint_file(p, fm, w, i, item, pal)
 
         p.end()
 
-    def _paint_commit(self, p, fm, w, i, row: Row) -> None:
+    def _paint_commit(self, p, fm, w, i, row: Row, pal: dict) -> None:
         x = self._lane_x(row.col)
         y = self._row_y(i)
         if row.commit.sha == WORKDIR:
@@ -482,15 +597,15 @@ class GraphView(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(QPointF(x, y), DOT_R + 1, DOT_R + 1)
         else:
-            col = lane_color(row.commit.sha)
+            col = lane_color(row.color)
             p.setPen(QPen(col.darker(130), 2))
             p.setBrush(QBrush(col))
             p.drawEllipse(QPointF(x, y), DOT_R, DOT_R)
 
         # disclosure triangle
         tri = self._triangle_rect(i)
-        p.setPen(QColor("#9aa4b4"))
-        p.setBrush(QColor("#9aa4b4"))
+        p.setPen(pal["muted"])
+        p.setBrush(pal["muted"])
         cx, cy = tri.center().x(), tri.center().y()
         if row.expanded:
             pts = [QPointF(cx - 4, cy - 2), QPointF(cx + 4, cy - 2), QPointF(cx, cy + 4)]
@@ -498,24 +613,35 @@ class GraphView(QWidget):
             pts = [QPointF(cx - 2, cy - 4), QPointF(cx - 2, cy + 4), QPointF(cx + 4, cy)]
         p.drawPolygon(*pts)
 
-        y_top = i * ROW_H
-        baseline = y_top + (ROW_H + fm.ascent() - fm.descent()) // 2
+        y_top = i * self.row_h
+        baseline = y_top + (self.row_h + fm.ascent() - fm.descent()) // 2
         xt = self._graph_px() + 20
 
         c = row.commit
+        is_head = c.sha == self.head_sha
+
+        # short sha in a fixed, muted, monospace column
+        if c.sha != WORKDIR:
+            p.save()
+            p.setFont(self._mono)
+            p.setPen(pal["muted"])
+            p.drawText(int(xt), int(baseline), c.sha[:7])
+            p.restore()
+        xt += SHA_W
+
         for ref in c.refs:
             chip = self._chip_text(ref)
             cw = fm.horizontalAdvance(chip) + 12
-            rect = QRectF(xt, y_top + 5, cw, ROW_H - 10)
-            bg = QColor("#3b4252")
+            rect = QRectF(xt, y_top + 5, cw, self.row_h - 10)
+            bg, fg = pal["chip"], pal["text"]
             if "HEAD" in ref:
-                bg = QColor("#4a6b3f")
+                bg, fg = pal["accent"], pal["accent_text"]
             elif ref.startswith("tag:"):
-                bg = QColor("#6b5b3f")
+                bg, fg = QColor("#6b5b3f"), QColor("#e5e9f0")
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(bg)
             p.drawRoundedRect(rect, 4, 4)
-            p.setPen(QColor("#e5e9f0"))
+            p.setPen(fg)
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, chip)
             xt += cw + 5
 
@@ -523,11 +649,19 @@ class GraphView(QWidget):
         subject = c.subject
         if avail > 20:
             subject = fm.elidedText(subject, Qt.TextElideMode.ElideRight, int(avail))
-        p.setPen(QColor("#e5c07b") if c.sha == WORKDIR else QColor("#d8dee9"))
-        p.drawText(int(xt), int(baseline), subject)
+        p.setPen(QColor("#e5c07b") if c.sha == WORKDIR else pal["text"])
+        if is_head:
+            p.save()
+            f = QFont(self.font())
+            f.setBold(True)
+            p.setFont(f)
+            p.drawText(int(xt), int(baseline), subject)
+            p.restore()
+        else:
+            p.drawText(int(xt), int(baseline), subject)
 
-        p.setPen(QColor("#7a8494"))
-        date_rect = QRectF(w - DATE_W - 8, y_top, DATE_W, ROW_H)
+        p.setPen(pal["muted"])
+        date_rect = QRectF(w - DATE_W - 8, y_top, DATE_W, self.row_h)
         p.drawText(
             date_rect,
             int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
@@ -536,22 +670,22 @@ class GraphView(QWidget):
 
     _STATUS_COLORS = {
         "A": "#98c379", "M": "#e5c07b", "D": "#e06c75",
-        "R": "#56b6c2", "?": "#7a8494",
+        "R": "#56b6c2",
     }
 
-    def _paint_file(self, p, fm, w, i, fr: FileRow) -> None:
+    def _paint_file(self, p, fm, w, i, fr: FileRow, pal: dict) -> None:
         # faint guide line continuing the parent's lane through this row
         lx = self._lane_x(fr.col)
-        p.setPen(QPen(QColor("#3b4252"), 2))
-        p.drawLine(QPointF(lx, i * ROW_H), QPointF(lx, i * ROW_H + ROW_H))
+        p.setPen(QPen(pal["faint"], 2))
+        p.drawLine(QPointF(lx, i * self.row_h), QPointF(lx, i * self.row_h + self.row_h))
 
-        y_top = i * ROW_H
-        baseline = y_top + (ROW_H + fm.ascent() - fm.descent()) // 2
+        y_top = i * self.row_h
+        baseline = y_top + (self.row_h + fm.ascent() - fm.descent()) // 2
         x = self._graph_px() + 20
 
         if fr.kind == "workdir_file":
             box = self._checkbox_rect(i)
-            p.setPen(QPen(QColor("#7a8494"), 1))
+            p.setPen(QPen(pal["muted"], 1))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(box, 2, 2)
             if fr.staged:
@@ -567,19 +701,23 @@ class GraphView(QWidget):
             x = box.right() + 8
 
         # status letter
-        p.setPen(QColor(self._STATUS_COLORS.get(fr.status, "#7a8494")))
+        st = self._STATUS_COLORS.get(fr.status)
+        p.save()
+        p.setFont(self._mono)
+        p.setPen(QColor(st) if st else pal["muted"])
         p.drawText(int(x), int(baseline), fr.status)
+        p.restore()
         x += 16
 
         avail = w - 12 - x
         path = fr.path
         if avail > 20:
             path = fm.elidedText(path, Qt.TextElideMode.ElideLeft, int(avail))
-        p.setPen(QColor("#c8ceda"))
+        p.setPen(pal["text"])
         p.drawText(int(x), int(baseline), path)
 
-    def _draw_edge(self, p, x0, y0, x1, y1, sha) -> None:
-        p.setPen(QPen(lane_color(sha), 2))
+    def _draw_edge(self, p, x0, y0, x1, y1, color: int) -> None:
+        p.setPen(QPen(lane_color(color), 2))
         if abs(x0 - x1) < 0.5:
             p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
         else:
@@ -600,7 +738,7 @@ class GraphView(QWidget):
 # Streaming command runner (QProcess) — used by toolbar + terminal            #
 # --------------------------------------------------------------------------- #
 
-class GitProcess(QWidget):
+class GitProcess(QObject):
     """A tiny streaming git runner. Emits lines as they arrive; signals done."""
 
     output = pyqtSignal(str)
@@ -656,18 +794,20 @@ class GitTerminal(QWidget):
         self.runner.finished.connect(lambda _c: self.ran.emit())
 
         self.view = QPlainTextEdit(readOnly=True)
-        self.view.setFont(QFont("monospace", 9))
+        self.view.setFont(mono_font())
         self.input = QLineEdit()
-        self.input.setPlaceholderText("git …  (git commands only)")
+        self.input.setPlaceholderText("git status, git log --oneline, …  (git only)")
         self.input.returnPressed.connect(self._submit)
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(QLabel("git-scoped ›"))
+        row.addWidget(QLabel("git ›"))
         row.addWidget(self.input, 1)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setContentsMargins(8, 6, 8, 8)
+        lay.setSpacing(4)
+        lay.addWidget(pane_title("Git terminal"))
         lay.addWidget(self.view, 1)
         lay.addLayout(row)
 
@@ -727,35 +867,93 @@ class DiffHighlighter(QSyntaxHighlighter):
             self.setFormat(0, len(text), self._del)
 
 
-class DetailPane(QPlainTextEdit):
+class DetailPane(QWidget):
+    """
+    Commit / file detail: a header block (what is selected, who, when, sha)
+    in the UI font, over a monospace body holding the file list or diff.
+    """
+
     def __init__(self, repo: str) -> None:
-        super().__init__(readOnly=True)
+        super().__init__()
         self.repo = repo
-        self.setFont(QFont("monospace", 9))
-        self.setPlaceholderText("Select a commit or file to see details.")
-        self.highlighter = DiffHighlighter(self.document())
+
+        self.header = QLabel()
+        self.header.setFont(ui_font())
+        self.header.setTextFormat(Qt.TextFormat.RichText)
+        self.header.setWordWrap(True)
+        self.header.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.header.setContentsMargins(8, 6, 8, 6)
+        self.header.hide()
+
+        self.body = QPlainTextEdit(readOnly=True)
+        self.body.setFont(mono_font())
+        self.body.setPlaceholderText("Select a commit or file to see details.")
+        self.body.setFrameShape(QPlainTextEdit.Shape.NoFrame)
+        self.highlighter = DiffHighlighter(self.body.document())
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.header)
+        lay.addWidget(self.body, 1)
+
+    # Keep the old QPlainTextEdit-style surface for callers and the smoke test.
+    def toPlainText(self) -> str:  # noqa: N802
+        return self.body.toPlainText()
+
+    def setPlainText(self, text: str) -> None:  # noqa: N802
+        self.body.setPlainText(text)
 
     def set_repo(self, repo: str) -> None:
         self.repo = repo
 
+    # -- header helpers -----------------------------------------------------
+    @staticmethod
+    def _esc(text: str) -> str:
+        return (
+            text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        )
+
+    def _set_header(self, title: str, meta: list[tuple[str, str]]) -> None:
+        """title: bold first line; meta: (label, value) pairs on one muted line."""
+        muted = self.palette().color(self.palette().ColorRole.PlaceholderText).name()
+        parts = [f"<div style='font-size:larger'><b>{self._esc(title)}</b></div>"]
+        if meta:
+            bits = [
+                f"<span style='color:{muted}'>{self._esc(k)}</span>&nbsp;"
+                f"{self._esc(v)}"
+                for k, v in meta if v
+            ]
+            parts.append(
+                f"<div style='margin-top:3px'>{'&nbsp;&nbsp;·&nbsp;&nbsp;'.join(bits)}</div>"
+            )
+        self.header.setText("".join(parts))
+        self.header.show()
+
+    # -- views --------------------------------------------------------------
     def show_file_diff(self, fr: FileRow) -> None:
         if fr.kind == "commit_file":
-            header = f"{fr.status}  {fr.path}   ({fr.key[:8]})\n\n"
+            where = fr.key[:7]
             diff = file_diff_commit(self.repo, fr.key, fr.path)
         else:
-            state = "staged" if fr.staged else "unstaged"
-            header = f"{fr.status}  {fr.path}   (working tree, {state})\n\n"
+            where = "working tree, " + ("staged" if fr.staged else "unstaged")
             diff = file_diff_workdir(self.repo, fr.path, bool(fr.staged))
-        self.setPlainText(header + diff)
+        status = {
+            "A": "added", "M": "modified", "D": "deleted", "R": "renamed",
+            "?": "untracked",
+        }.get(fr.status, fr.status)
+        self._set_header(fr.path, [("", status), ("in", where)])
+        self.body.setPlainText(diff or "(no diff)")
 
     def show_workdir(self) -> None:
         """Detail view for the synthetic 'uncommitted changes' node."""
         _c, status = run_git(self.repo, ["status"])
         _s, staged = run_git(self.repo, ["diff", "--staged", "--stat"])
         _u, unstaged = run_git(self.repo, ["diff", "--stat"])
+        self._set_header("Working tree", [("", "uncommitted changes")])
         parts = [
-            "WORKING TREE — uncommitted changes",
-            "",
             status.rstrip(),
             "",
             "staged (git diff --staged --stat):",
@@ -764,18 +962,20 @@ class DetailPane(QPlainTextEdit):
             "unstaged (git diff --stat):",
             unstaged.rstrip() or "  (none)",
         ]
-        self.setPlainText("\n".join(parts))
+        self.body.setPlainText("\n".join(parts))
 
     def show_commit(self, sha: str) -> None:
         code, meta = run_git(
             self.repo,
-            ["show", "-s", "--pretty=format:%H%n%an <%ae>%n%ad%n%P%n%s%n%n%b", sha],
+            ["show", "-s",
+             "--pretty=format:%H%n%an <%ae>%n%ad (%ar)%n%P%n%s%n%n%b", sha],
         )
         _c2, files = run_git(
             self.repo, ["show", "--name-status", "--pretty=format:", sha]
         )
         if code != 0:
-            self.setPlainText(meta)
+            self.header.hide()
+            self.body.setPlainText(meta)
             return
 
         lines = meta.split("\n")
@@ -783,22 +983,22 @@ class DetailPane(QPlainTextEdit):
         author = lines[1] if len(lines) > 1 else ""
         date = lines[2] if len(lines) > 2 else ""
         parents = lines[3] if len(lines) > 3 else ""
-        body = "\n".join(lines[4:]).strip()
+        subject = lines[4] if len(lines) > 4 else ""
+        body = "\n".join(lines[5:]).strip()
 
-        parts = [
-            f"commit  {full}",
-            f"author  {author}",
-            f"date    {date}",
-            f"parents {parents or '(root)'}",
-            "",
-            body,
-            "",
-            "changed files:",
-        ]
+        self._set_header(subject, [
+            ("", author), ("", date), ("commit", full[:7]),
+            ("parents", " ".join(p[:7] for p in parents.split()) or "(root)"),
+        ])
+        parts = []
+        if body:
+            parts += [body, ""]
+        parts.append("changed files:")
         for fl in files.strip().split("\n"):
             if fl.strip():
                 parts.append("  " + fl.strip())
-        self.setPlainText("\n".join(parts))
+        parts += ["", f"commit {full}", f"parents {parents or '(root)'}"]
+        self.body.setPlainText("\n".join(parts))
 
 
 # --------------------------------------------------------------------------- #
@@ -821,7 +1021,7 @@ class CommitPanel(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.msg = QPlainTextEdit()
-        self.msg.setFont(QFont("monospace", 9))
+        self.msg.setFont(ui_font())
         self.msg.setPlaceholderText(
             "Commit summary (first line)\n\nExtended description (optional)…"
         )
@@ -832,6 +1032,9 @@ class CommitPanel(QWidget):
         self.unstage_all_btn.clicked.connect(self.unstageAllRequested)
         self.btn = QPushButton("Commit")
         self.btn.clicked.connect(self._emit)
+        self.staged_count = 0
+        self.msg.textChanged.connect(self._update_enabled)
+        self._update_enabled()
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
@@ -841,10 +1044,29 @@ class CommitPanel(QWidget):
         row.addWidget(self.btn)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(4, 4, 4, 4)
-        lay.addWidget(QLabel("Commit message (commits staged changes)"))
+        lay.setContentsMargins(8, 6, 8, 8)
+        lay.setSpacing(4)
+        lay.addWidget(pane_title("Commit  ·  staged changes only"))
         lay.addWidget(self.msg, 1)
         lay.addLayout(row)
+
+    def set_staged_count(self, n: int) -> None:
+        self.staged_count = n
+        self.stage_all_btn.setEnabled(True)
+        self.unstage_all_btn.setEnabled(n > 0)
+        self._update_enabled()
+
+    def _update_enabled(self) -> None:
+        has_summary = bool(self.msg.toPlainText().strip().split("\n")[0].strip())
+        ok = has_summary and self.staged_count > 0
+        self.btn.setEnabled(ok)
+        if self.staged_count == 0:
+            self.btn.setToolTip("Nothing is staged — tick files in the tree first")
+            self.btn.setText("Commit")
+        else:
+            self.btn.setToolTip("" if has_summary else "Enter a summary line first")
+            n = self.staged_count
+            self.btn.setText(f"Commit {n} file{'s' if n != 1 else ''}")
 
     def _emit(self) -> None:
         text = self.msg.toPlainText().strip("\n")
@@ -1144,11 +1366,12 @@ class AiPane(QWidget):
         self.worker: Optional[AiWorker] = None
 
         self.view = QTextEdit(readOnly=True)
-        self.view.setFont(QFont("monospace", 9))
+        self.view.setFont(mono_font())
         self.view.setPlaceholderText(
-            "Ask about the repo in plain language. The assistant may only run "
-            "git commands, through the commander gate. It cannot clear locks."
+            "Plain-English git. Runs safe git verbs only, through the "
+            "commander gate.\nCannot discard, reset, rebase or clear locks."
         )
+        self.title = pane_title("Assistant  ·  LM Studio: checking…")
         self.input = QLineEdit()
         self.input.setPlaceholderText("Ask the git assistant…")
         self.input.returnPressed.connect(self._ask)
@@ -1161,9 +1384,26 @@ class AiPane(QWidget):
         row.addWidget(self.btn)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(4, 4, 4, 4)
+        lay.setContentsMargins(8, 6, 8, 8)
+        lay.setSpacing(4)
+        lay.addWidget(self.title)
         lay.addWidget(self.view, 1)
         lay.addLayout(row)
+
+        self._probe: Optional[LmStudioProbe] = None
+        self.check_server()
+
+    def check_server(self) -> None:
+        """Ask LM Studio what is loaded, off the UI thread; update the title."""
+        if self._probe and self._probe.isRunning():
+            return
+        self._probe = LmStudioProbe()
+        self._probe.result.connect(self._set_status)
+        self._probe.start()
+
+    def _set_status(self, model: str) -> None:
+        state = f"LM Studio: {model}" if model else "LM Studio: not running"
+        self.title.setText(f"Assistant  ·  {state}".upper())
 
     def set_repo(self, repo: str) -> None:
         self.repo = repo
@@ -1187,6 +1427,21 @@ class AiPane(QWidget):
 
     def _finish(self) -> None:
         self.btn.setEnabled(True)
+        self.check_server()
+
+
+class LmStudioProbe(QThread):
+    """One GET /models with a short timeout; emits the model id or ''."""
+
+    result = pyqtSignal(str)
+
+    def run(self) -> None:
+        try:
+            with urllib.request.urlopen(LMSTUDIO_BASE + "/models", timeout=2) as r:
+                data = json.loads(r.read().decode())
+                self.result.emit(data["data"][0]["id"])
+        except Exception:
+            self.result.emit("")
 
 
 # --------------------------------------------------------------------------- #
@@ -1246,6 +1501,11 @@ class MainWindow(QMainWindow):
         self.repo = repo
         self.setWindowTitle(f"Gitlam — {repo}")
         self.resize(1200, 780)
+
+        # Status bar: transient messages on the left, branch state on the right.
+        self.branch_label = QLabel()
+        self.branch_label.setContentsMargins(6, 0, 6, 0)
+        self.statusBar().addPermanentWidget(self.branch_label)
 
         # Commit rows the user has expanded (keys: sha / WORKDIR).
         self.expanded: set[str] = set()
@@ -1310,37 +1570,69 @@ class MainWindow(QMainWindow):
     def _build_toolbar(self) -> None:
         tb = QToolBar("Actions")
         tb.setMovable(False)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        tb.setIconSize(QSize(16, 16))
         self.addToolBar(tb)
+        self.actions: dict[str, QAction] = {}
 
-        def add(label: str, slot) -> None:
-            act = QAction(label, self)
+        def add(label: str, slot, icon: str = "", shortcut: str = "",
+                tip: str = "") -> QAction:
+            # Icons come from the desktop theme (Breeze ships the vcs-* set);
+            # with no theme the label alone is shown, so nothing is lost.
+            act = QAction(QIcon.fromTheme(icon), label, self)
+            if shortcut:
+                act.setShortcut(QKeySequence(shortcut))
+            act.setToolTip(f"{tip or label}  ({shortcut})" if shortcut else (tip or label))
             act.triggered.connect(slot)
             tb.addAction(act)
+            self.actions[label] = act
+            return act
 
-        add("Refresh", self.refresh)
+        add("Refresh", self.refresh, "view-refresh", "Ctrl+R",
+            "Re-read the repo and redraw every pane")
         tb.addSeparator()
-        add("Fetch", lambda: self._action(["fetch", "--all", "--prune"]))
-        add("Pull", lambda: self._action(["pull"]))
-        add("Push", lambda: self._action(["push"]))
+        # Sync
+        add("Fetch", lambda: self._action(["fetch", "--all", "--prune"]),
+            "vcs-update-cvs-cervisia", "", "git fetch --all --prune")
+        add("Pull", lambda: self._action(["pull"]), "vcs-pull", "Ctrl+Shift+L",
+            "git pull")
+        add("Push", lambda: self._action(["push"]), "vcs-push", "Ctrl+Shift+P",
+            "git push")
         tb.addSeparator()
-        add("Commit", self._commit)
-        add("Branch", self._branch)
-        add("Checkout", self._checkout)
-        add("Merge", self._merge)
+        # Work
+        add("Commit", self._commit, "vcs-commit", "Ctrl+Return",
+            "Focus the commit composer")
+        add("Stash", lambda: self._action(["stash"]), "document-save",
+            "", "git stash")
+        add("Pop", lambda: self._action(["stash", "pop"]), "document-revert",
+            "", "git stash pop")
         tb.addSeparator()
-        add("Stash", lambda: self._action(["stash"]))
-        add("Pop", lambda: self._action(["stash", "pop"]))
-        add("Undo", self._undo)
-        add("Redo", self._redo)
+        # Branch
+        add("Branch", self._branch, "vcs-branch", "Ctrl+B", "Create a branch")
+        add("Checkout", self._checkout, "vcs-switch", "", "Check out a branch")
+        add("Merge", self._merge, "vcs-merge", "", "Merge a branch into HEAD")
         tb.addSeparator()
-        add("Open Repo…", self._open_repo)
+        # History
+        add("Undo", self._undo, "edit-undo", "", "git reset --soft HEAD~1")
+        add("Redo", self._redo, "edit-redo", "", "git reset --soft HEAD@{1}")
+
+        # Everything that acts on the repo as a whole sits on the right.
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb.addWidget(spacer)
+        add("Open Repo…", self._open_repo, "folder-open", "Ctrl+O")
+        tb.addSeparator()
 
         # Clear locks lives apart, visually, to signal it is special.
-        tb.addSeparator()
-        lock_btn = QPushButton("\U0001f513 Clear locks")
+        lock_icon = QIcon.fromTheme("unlock")
+        lock_btn = QPushButton(
+            lock_icon, "Clear locks" if not lock_icon.isNull()
+            else "\U0001f513 Clear locks"
+        )
         lock_btn.setToolTip("Delete stale *.lock files in .git (guarded, human-only)")
         lock_btn.clicked.connect(self._clear_locks)
         tb.addWidget(lock_btn)
+        self.lock_btn = lock_btn
 
     # -- action plumbing ----------------------------------------------------
     def _action(self, args: list[str]) -> None:
@@ -1506,11 +1798,64 @@ class MainWindow(QMainWindow):
                     items.append(FileRow(
                         "commit_file", key, row.col, status, path, None,
                     ))
+        self.graph.head_sha = head_sha(self.repo)
         self.graph.set_items(items)
 
         _c, status = run_git(self.repo, ["status", "-sb"])
         head = status.splitlines()[0] if status else ""
-        self.setWindowTitle(f"Gitlam — {self.repo}   [{head}]")
+        self.branch_label.setText(self._branch_summary(head))
+        self._update_action_states(head)
+        self.setWindowTitle(f"Gitlam — {os.path.basename(self.repo)}")
+
+    def _update_action_states(self, head_line: str) -> None:
+        """Grey out actions that cannot do anything right now."""
+        staged = sum(1 for f in workdir_files(self.repo) if f["staged"])
+        self.commit_panel.set_staged_count(staged)
+
+        has_upstream = "..." in head_line
+        push = self.actions.get("Push")
+        if push:
+            push.setEnabled(has_upstream)
+            push.setToolTip(
+                "git push  (Ctrl+Shift+P)" if has_upstream
+                else "No upstream for this branch — push from the terminal with -u"
+            )
+        pull = self.actions.get("Pull")
+        if pull:
+            pull.setEnabled(has_upstream)
+
+        _c, stashes = run_git(self.repo, ["stash", "list"])
+        has_stash = bool(stashes.strip())
+        pop = self.actions.get("Pop")
+        if pop:
+            pop.setEnabled(has_stash)
+            pop.setToolTip("git stash pop" if has_stash else "Stash is empty")
+
+    @staticmethod
+    def _branch_summary(line: str) -> str:
+        """'## main...origin/main [ahead 2, behind 1]' -> 'main ⇄ origin/main  ↑2 ↓1'."""
+        line = line.lstrip("# ").strip()
+        if not line:
+            return ""
+        extra = ""
+        if "[" in line:
+            line, extra = line.split("[", 1)
+            extra = extra.rstrip("]")
+        if "..." in line:
+            local, remote = line.split("...", 1)
+            text = f"{local.strip()} ⇄ {remote.strip()}"
+        else:
+            text = line.strip()
+        marks = []
+        for part in extra.split(","):
+            part = part.strip()
+            if part.startswith("ahead"):
+                marks.append("↑" + part.split()[-1])
+            elif part.startswith("behind"):
+                marks.append("↓" + part.split()[-1])
+            elif part == "gone":
+                marks.append("remote gone")
+        return text + ("   " + " ".join(marks) if marks else "")
 
     def _on_select(self, sha: str) -> None:
         if sha == WORKDIR:
@@ -1689,7 +2034,8 @@ class MainWindow(QMainWindow):
         )
 
     def _toast(self, text: str) -> None:
-        QMessageBox.information(self, "Gitlam", text)
+        """Non-modal: shows in the status bar for a few seconds."""
+        self.statusBar().showMessage(text, 6000)
 
 
 # --------------------------------------------------------------------------- #
