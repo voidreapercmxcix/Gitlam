@@ -138,6 +138,11 @@ def pane_title(text: str) -> QLabel:
                  pal.color(pal.ColorRole.PlaceholderText))
     lab.setPalette(pal)
     lab.setContentsMargins(2, 2, 2, 2)
+    # Never let a caption dictate its pane's minimum width — a long caption
+    # would otherwise stop the splitter shrinking the pane and squeeze out its
+    # neighbour. Long text is simply clipped.
+    lab.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    lab.setMinimumWidth(0)
     return lab
 
 
@@ -1402,8 +1407,14 @@ class AiPane(QWidget):
         self._probe.start()
 
     def _set_status(self, model: str) -> None:
-        state = f"LM Studio: {model}" if model else "LM Studio: not running"
+        # LM Studio may report a model as its full path; show the file name.
+        name = os.path.basename(model.rstrip("/"))
+        for ext in (".gguf", ".GGUF"):
+            if name.endswith(ext):
+                name = name[: -len(ext)]
+        state = f"LM Studio: {name}" if name else "LM Studio: not running"
         self.title.setText(f"Assistant  ·  {state}".upper())
+        self.title.setToolTip(model)
 
     def set_repo(self, repo: str) -> None:
         self.repo = repo
@@ -1616,22 +1627,24 @@ class MainWindow(QMainWindow):
         add("Undo", self._undo, "edit-undo", "", "git reset --soft HEAD~1")
         add("Redo", self._redo, "edit-redo", "", "git reset --soft HEAD@{1}")
 
-        # Everything that acts on the repo as a whole sits on the right.
+        # Repo-level action on the right of the toolbar.
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         tb.addWidget(spacer)
         add("Open Repo…", self._open_repo, "folder-open", "Ctrl+O")
-        tb.addSeparator()
 
-        # Clear locks lives apart, visually, to signal it is special.
+        # Clear locks lives in the status bar, not the toolbar: always visible
+        # at any window width (toolbar overflow would hide a widget entirely),
+        # and visually apart from the git verbs to signal it is special.
         lock_icon = QIcon.fromTheme("unlock")
         lock_btn = QPushButton(
             lock_icon, "Clear locks" if not lock_icon.isNull()
             else "\U0001f513 Clear locks"
         )
+        lock_btn.setFlat(True)
         lock_btn.setToolTip("Delete stale *.lock files in .git (guarded, human-only)")
         lock_btn.clicked.connect(self._clear_locks)
-        tb.addWidget(lock_btn)
+        self.statusBar().addPermanentWidget(lock_btn)
         self.lock_btn = lock_btn
 
     # -- action plumbing ----------------------------------------------------
