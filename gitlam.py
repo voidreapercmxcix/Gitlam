@@ -1747,6 +1747,38 @@ class MainWindow(QMainWindow):
         lock_btn.clicked.connect(self._clear_locks)
         self.statusBar().addPermanentWidget(lock_btn)
         self.lock_btn = lock_btn
+        self._lock_label = lock_btn.text()
+        self._lock_style_idle = "QPushButton { padding: 2px 8px; }"
+        self._lock_style_hot = (
+            "QPushButton { background-color: #c0392b; color: white;"
+            " font-weight: bold; border-radius: 3px; padding: 2px 8px; }"
+            "QPushButton:hover { background-color: #e74c3c; }"
+        )
+        self._update_lock_button()
+
+    def _update_lock_button(self) -> None:
+        """Red with a count while *.lock files exist in .git; plain otherwise."""
+        locks = find_lock_files(self.repo)
+        if locks:
+            self.lock_btn.setFlat(False)
+            self.lock_btn.setStyleSheet(self._lock_style_hot)
+            self.lock_btn.setText(f"{self._lock_label} ({len(locks)})")
+            rel = [os.path.relpath(p, self.repo) for p in locks]
+            self.lock_btn.setToolTip("Stale lock files:\n" + "\n".join(rel))
+        else:
+            self.lock_btn.setFlat(True)
+            self.lock_btn.setStyleSheet(self._lock_style_idle)
+            self.lock_btn.setText(self._lock_label)
+            self.lock_btn.setToolTip(
+                "Delete stale *.lock files in .git (guarded, human-only)"
+            )
+
+    def changeEvent(self, e) -> None:  # noqa: N802
+        # Re-check locks when the window comes back to the front: a crashed
+        # git elsewhere leaves a lock behind with no Gitlam action to poll on.
+        if e.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self._update_lock_button()
+        super().changeEvent(e)
 
     # -- action plumbing ----------------------------------------------------
     def _action(self, args: list[str]) -> None:
@@ -2016,6 +2048,7 @@ class MainWindow(QMainWindow):
         head = status.splitlines()[0] if status else ""
         self.branch_label.setText(self._branch_summary(head))
         self._update_action_states(head)
+        self._update_lock_button()
         self.setWindowTitle(f"Gitlam — {os.path.basename(self.repo)}")
 
     def _update_action_states(self, head_line: str) -> None:
