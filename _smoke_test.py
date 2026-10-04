@@ -85,6 +85,30 @@ win.detail.show_file_diff(file_rows[0])
 assert win.detail.toPlainText().strip() and win.detail.highlighter is not None
 print("diff view: OK")
 
+# 6b) Init Repo: template copy fills the three init placeholders, never
+#     overwrites an existing file, and tolerates a missing template folder.
+import tempfile, shutil
+tdir = tempfile.mkdtemp(prefix="gitlam-tmpl-")
+open(os.path.join(tdir, "CLAUDE.md"), "w").write(
+    "rules for <PROJECT NAME> / <REPO FOLDER NAME> / <command>\n")
+open(os.path.join(tdir, "STATUS.md"), "w").write("<PROJECT NAME> <YYYY-MM-DD>\n")
+rdir = tempfile.mkdtemp(prefix="gitlam-init-")
+open(os.path.join(rdir, "STATUS.md"), "w").write("keep me\n")
+_saved = G.REPO_TEMPLATE_DIR
+G.REPO_TEMPLATE_DIR = tdir
+code, _ = G.git_init(rdir)
+assert code == 0 and G.is_git_repo(rdir)
+written, skipped, found = G.apply_repo_template(rdir, "Proj X")
+assert found and written == ["CLAUDE.md"] and skipped == ["STATUS.md"]
+txt = open(os.path.join(rdir, "CLAUDE.md")).read()
+assert "Proj X" in txt and os.path.basename(rdir) in txt and "<command>" in txt
+assert open(os.path.join(rdir, "STATUS.md")).read() == "keep me\n"
+G.REPO_TEMPLATE_DIR = "/definitely/not/here"
+assert G.apply_repo_template(rdir, "x") == ([], [], False)
+G.REPO_TEMPLATE_DIR = _saved
+shutil.rmtree(tdir); shutil.rmtree(rdir)
+print("init repo + template: OK")
+
 # 7) Commit composer parsing.
 cp = G.CommitPanel()
 captured = {}

@@ -40,6 +40,7 @@ Deps: PyQt6  (already installed --user for this machine's python3)
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import subprocess
@@ -99,6 +100,13 @@ COMMANDER_ARGS = ["-m", "lmstudio_commander"]
 
 # LM Studio's local OpenAI-compatible server (Developer tab -> server on).
 LMSTUDIO_BASE = "http://localhost:1234/v1"
+
+# Files copied into a freshly initialised repo by "Init Repo…". Read-only:
+# Gitlam never writes into this folder. Missing folder => init still works,
+# just without the template.
+REPO_TEMPLATE_DIR = (
+    "/home/lam/Documents/Master!!-DO-NOT-TOUCH-without-permission/repo-template"
+)
 
 # Visual constants for the commit graph.
 ROW_H = 28          # pixels per commit row (minimum; grows with the UI font)
@@ -225,6 +233,49 @@ _PREFIX = "\x1eGL"  # start-of-record marker
 # Sentinel sha for the synthetic "uncommitted changes" node (like GitKraken's
 # WIP node). Never collides with a real 40-char git sha.
 WORKDIR = "WORKDIR"
+
+
+def git_init(path: str) -> tuple[int, str]:
+    """Run `git init` in `path` (which need not be a repo yet)."""
+    return run_git(path, ["init"])
+
+
+def template_substitutions(project: str, folder: str) -> dict[str, str]:
+    """The placeholders Init Repo fills. Everything else is left for later."""
+    return {
+        "<PROJECT NAME>": project,
+        "<REPO FOLDER NAME>": folder,
+        "<YYYY-MM-DD>": datetime.date.today().isoformat(),
+    }
+
+
+def apply_repo_template(repo: str, project: str) -> tuple[list[str], list[str], bool]:
+    """
+    Copy every file in REPO_TEMPLATE_DIR into the repo root, filling the init
+    placeholders. Returns (written, skipped, template_found). A file that
+    already exists in the target is skipped, never overwritten.
+    """
+    if not os.path.isdir(REPO_TEMPLATE_DIR):
+        return [], [], False
+    subs = template_substitutions(project, os.path.basename(repo.rstrip("/")))
+    written: list[str] = []
+    skipped: list[str] = []
+    for name in sorted(os.listdir(REPO_TEMPLATE_DIR)):
+        src = os.path.join(REPO_TEMPLATE_DIR, name)
+        if not os.path.isfile(src):
+            continue
+        dst = os.path.join(repo, name)
+        if os.path.exists(dst):
+            skipped.append(name)
+            continue
+        with open(src, encoding="utf-8") as fh:
+            text = fh.read()
+        for key, val in subs.items():
+            text = text.replace(key, val)
+        with open(dst, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        written.append(name)
+    return written, skipped, True
 
 
 def head_sha(repo: str) -> Optional[str]:
@@ -1632,6 +1683,8 @@ class MainWindow(QMainWindow):
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         tb.addWidget(spacer)
         add("Open Repo…", self._open_repo, "folder-open", "Ctrl+O")
+        add("Init Repo…", self._init_repo, "folder-new", "Ctrl+N",
+            "git init a folder and drop the repo template in")
 
         # Clear locks lives in the status bar, not the toolbar: always visible
         # at any window width (toolbar overflow would hide a widget entirely),
@@ -1720,20 +1773,72 @@ class MainWindow(QMainWindow):
         ):
             self._action(["reset", "--soft", "HEAD@{1}"])
 
-    def _open_repo(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Open repository", self.repo)
-        if not path:
-            return
-        if not is_git_repo(path):
-            self._toast("That folder is not a git repository.")
-            return
+    def _switch_repo(self, path: str) -> None:
+        path = os.path.realpath(path)
         self.repo = path
-        self.setWindowTitle(f"Gitlam — {path}")
+        self.expanded.clear()
         self.detail.set_repo(path)
         self.terminal.set_repo(path)
         self.ai.set_repo(path)
         self.action_runner.repo = path
         self.refresh()
+
+    def _open_repo(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Open repository", self.repo)
+        if not path:
+            return
+        if not is_git_repo(path):
+            if self._confirm(
+                "Not a repository",
+                f"{path}\n\nis not a git repository. Initialise one there?",
+            ):
+                self._init_repo(path)
+            return
+        self._switch_repo(path)
+
+    def _init_repo(self, path: str = "") -> None:
+        """git init a folder, drop the repo template in, open it."""
+        if not path:
+            path = QFileDialog.getExistingDirectory(
+                self, "Initialise a repository in…", os.path.dirname(self.repo)
+            )
+            if not path:
+                return
+        path = os.path.realpath(path)
+        if is_git_repo(path):
+            self._switch_repo(path)
+            self._toast("Already a git repository — opened it.")
+            return
+
+        folder = os.path.basename(path.rstrip("/"))
+        project, ok = QInputDialog.getText(
+            self, "Init repository", "Project name:", text=folder
+        )
+        if not ok:
+            return
+        project = project.strip() or folder
+        if not self._confirm(
+            "Init repository",
+            f"Initialise a git repository in\n{path}\n\nand copy the repo "
+            f"template in as “{project}”?",
+        ):
+            return
+
+        code, out = git_init(path)
+        self.terminal._append(f"$ git init   ({path})\n{out}\n[exit {code}]\n")
+        if code != 0 or not is_git_repo(path):
+            self._toast("git init failed — see the terminal pane.")
+            return
+
+        written, skipped, found = apply_repo_template(path, project)
+        self._switch_repo(path)
+        if not found:
+            self._toast(f"Initialised. Template folder not found: {REPO_TEMPLATE_DIR}")
+        else:
+            msg = f"Initialised with {', '.join(written) or 'no new files'}"
+            if skipped:
+                msg += f" (kept existing {', '.join(skipped)})"
+            self._toast(msg + ". Stage and commit when ready.")
 
     # -- clear locks (guarded, button-only) ---------------------------------
     def _clear_locks(self) -> None:
@@ -2084,15 +2189,31 @@ def main() -> None:
     app.setStyleSheet(SPLITTER_QSS)
 
     repo = resolve_repo(sys.argv)
+    init_target = None
     if repo is None:
-        repo = QFileDialog.getExistingDirectory(None, "Open a git repository")
-        if not repo or not is_git_repo(repo):
-            QMessageBox.critical(None, "Gitlam", "No git repository selected.")
+        picked = QFileDialog.getExistingDirectory(None, "Open a git repository")
+        if not picked:
             return
-        repo = os.path.realpath(repo)
+        if is_git_repo(picked):
+            repo = os.path.realpath(picked)
+        else:
+            ans = QMessageBox.question(
+                None, "Gitlam",
+                f"{picked}\n\nis not a git repository. Initialise one there?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+            # Open the window on the folder as-is; the init flow runs inside
+            # it so its output lands in the terminal pane like any action.
+            init_target = os.path.realpath(picked)
+            repo = init_target
 
     win = MainWindow(repo)
     win.show()
+    if init_target:
+        win._init_repo(init_target)
     sys.exit(app.exec())
 
 

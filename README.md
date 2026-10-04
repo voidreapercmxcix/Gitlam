@@ -41,8 +41,9 @@ all` buttons just tick/untick everything.
 **Git-scoped terminal (bottom-left).** A prompt that runs `git …` commands only and
 streams their output live. Not a full shell — anything that isn't `git` is refused.
 
-**Toolbar.** Fetch, pull, push, commit, branch, checkout, merge, stash, pop, undo,
-redo, plus Refresh. Every action re-renders the panes when it finishes
+**Toolbar.** Fetch, pull, push, commit, stash, pop, branch, checkout, merge, undo,
+redo, plus Refresh, Open Repo and Init Repo. Push/Pull grey out with no upstream,
+Pop with an empty stash, Commit until something is staged and a summary is typed. Every action re-renders the panes when it finishes
 (poll-on-action; no timers, no file watchers).
 
 **Right-click menus.** Context menus on every tree item, built to grow:
@@ -54,6 +55,14 @@ redo, plus Refresh. Every action re-renders the panes when it finishes
 Destructive actions (Discard) always confirm first. "Discard changes" reverts
 tracked files only and leaves untracked files alone, so it can't wipe new files
 you haven't committed yet.
+
+**Init Repo.** Point it at a plain folder and Gitlam runs `git init` there, then
+drops the repo template (`CLAUDE.md`, `STATUS.md` from `REPO_TEMPLATE_DIR`, set
+near the top of `gitlam.py`) into the root with `<PROJECT NAME>`,
+`<REPO FOLDER NAME>` and `<YYYY-MM-DD>` filled in. Existing files are never
+overwritten, the template folder is never written to, and no first commit is
+made for you — the new files appear under the working-tree node, ready to stage.
+Picking a non-repo folder in **Open Repo…** or at startup offers the same.
 
 ## Clear locks — the point of the app
 
@@ -145,3 +154,7 @@ language syntax highlighting.
 ## License
 
 Personal project by James. Use it, hack on it, make it yours.
+x
+z
+dirty
+dirty
