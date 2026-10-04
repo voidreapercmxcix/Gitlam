@@ -119,6 +119,20 @@ assert captured["subject"] == "Add feature X"
 assert captured["body"] == "Longer description\nsecond line"
 print("commit composer: OK")
 
+# 7b) Amend mode routes to amendRequested, never commitRequested, and exits clean.
+amended = {}
+cp.amendRequested.connect(lambda s, su, b: amended.update(sha=s, subject=su, body=b))
+captured.clear()
+cp.enter_amend("abc1234def", "old subject\n\nold body\n")
+assert cp.btn.text() == "Amend" and not cp.cancel_btn.isHidden()
+cp.msg.setPlainText("new subject\n\nnew body")
+cp._emit()
+assert amended == {"sha": "abc1234def", "subject": "new subject", "body": "new body"}
+assert not captured, "amend must not fire a normal commit"
+cp.exit_amend()
+assert cp.amend_sha is None and cp.msg.toPlainText() == "" and cp.cancel_btn.isHidden()
+print("amend mode: OK")
+
 # 8) AI allowlist: safe verbs pass; destructive verbs + flags denied.
 w = G.AiWorker(HERE, "x")
 ok_cases = ["status -sb", "log --oneline", "checkout main", "commit -m hi",

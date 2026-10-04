@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from PyQt6.QtCore import (
-    QObject, QPointF, QProcess, QRectF, QSize, Qt, QThread, pyqtSignal,
+    QEvent, QObject, QPointF, QProcess, QRectF, QSize, Qt, QThread, pyqtSignal,
 )
 from PyQt6.QtGui import (
     QAction,
@@ -474,6 +474,7 @@ class GraphView(QWidget):
     toggleExpand = pyqtSignal(str)            # key (sha / WORKDIR)
     toggleStage = pyqtSignal(str)             # working-tree path
     contextRequested = pyqtSignal(object, object)  # (item, global QPoint)
+    commitActivated = pyqtSignal(str)        # double-click on a commit row
 
     def __init__(self) -> None:
         super().__init__()
@@ -545,6 +546,11 @@ class GraphView(QWidget):
         self.selected = i
         self.update()
         self.fileClicked.emit(item)
+
+    def mouseDoubleClickEvent(self, e) -> None:  # noqa: N802
+        i = int(e.position().y() // self.row_h)
+        if 0 <= i < len(self.items) and isinstance(self.items[i], Row):
+            self.commitActivated.emit(self.items[i].commit.sha)
 
     def mouseMoveEvent(self, e) -> None:  # noqa: N802
         i = int(e.position().y() // self.row_h)
@@ -1071,6 +1077,7 @@ class CommitPanel(QWidget):
     """
 
     commitRequested = pyqtSignal(str, str)   # subject, body
+    amendRequested = pyqtSignal(str, str, str)  # sha, subject, body
     stageAllRequested = pyqtSignal()
     unstageAllRequested = pyqtSignal()
 
@@ -1088,8 +1095,13 @@ class CommitPanel(QWidget):
         self.unstage_all_btn.clicked.connect(self.unstageAllRequested)
         self.btn = QPushButton("Commit")
         self.btn.clicked.connect(self._emit)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.clicked.connect(self.exit_amend)
+        self.cancel_btn.hide()
         self.staged_count = 0
+        self.amend_sha: Optional[str] = None   # set while rewording HEAD
         self.msg.textChanged.connect(self._update_enabled)
+        self.msg.installEventFilter(self)
         self._update_enabled()
 
         row = QHBoxLayout()
@@ -1097,14 +1109,40 @@ class CommitPanel(QWidget):
         row.addWidget(self.stage_all_btn)
         row.addWidget(self.unstage_all_btn)
         row.addStretch(1)
+        row.addWidget(self.cancel_btn)
         row.addWidget(self.btn)
 
+        self.title = pane_title("Commit  ·  staged changes only")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 8)
         lay.setSpacing(4)
-        lay.addWidget(pane_title("Commit  ·  staged changes only"))
+        lay.addWidget(self.title)
         lay.addWidget(self.msg, 1)
         lay.addLayout(row)
+
+    # -- amend mode: reword HEAD's message, nothing else ---------------------
+    def enter_amend(self, sha: str, message: str) -> None:
+        self.amend_sha = sha
+        self.msg.setPlainText(message.rstrip("\n"))
+        self.title.setText(f"Amend  ·  {sha[:7]}  ·  message only".upper())
+        self.cancel_btn.show()
+        self.msg.setFocus()
+        self._update_enabled()
+
+    def exit_amend(self) -> None:
+        self.amend_sha = None
+        self.msg.clear()
+        self.title.setText("Commit  ·  staged changes only".upper())
+        self.cancel_btn.hide()
+        self._update_enabled()
+
+    def eventFilter(self, obj, e) -> bool:  # noqa: N802
+        if (obj is self.msg and self.amend_sha
+                and e.type() == QEvent.Type.KeyPress
+                and e.key() == Qt.Key.Key_Escape):
+            self.exit_amend()
+            return True
+        return super().eventFilter(obj, e)
 
     def set_staged_count(self, n: int) -> None:
         self.staged_count = n
@@ -1114,6 +1152,11 @@ class CommitPanel(QWidget):
 
     def _update_enabled(self) -> None:
         has_summary = bool(self.msg.toPlainText().strip().split("\n")[0].strip())
+        if self.amend_sha:
+            self.btn.setText("Amend")
+            self.btn.setEnabled(has_summary)
+            self.btn.setToolTip("Rewrite the last commit's message (staged files are not included)")
+            return
         ok = has_summary and self.staged_count > 0
         self.btn.setEnabled(ok)
         if self.staged_count == 0:
@@ -1129,7 +1172,10 @@ class CommitPanel(QWidget):
         lines = text.split("\n")
         subject = lines[0].strip() if lines else ""
         body = "\n".join(lines[1:]).strip()
-        self.commitRequested.emit(subject, body)
+        if self.amend_sha:
+            self.amendRequested.emit(self.amend_sha, subject, body)
+        else:
+            self.commitRequested.emit(subject, body)
 
     def clear_message(self) -> None:
         self.msg.clear()
@@ -1589,6 +1635,8 @@ class MainWindow(QMainWindow):
         self.ai = AiPane(repo)
         self.commit_panel = CommitPanel()
         self.commit_panel.commitRequested.connect(self._do_commit)
+        self.commit_panel.amendRequested.connect(self._do_amend)
+        self.graph.commitActivated.connect(self._edit_message)
         self.commit_panel.stageAllRequested.connect(self._stage_all)
         self.commit_panel.unstageAllRequested.connect(self._unstage_all)
 
@@ -1728,6 +1776,51 @@ class MainWindow(QMainWindow):
         self.terminal._append("$ git " + " ".join(args) + "\n" + out + "\n")
         if code == 0:
             self.commit_panel.clear_message()
+        self.refresh()
+
+    # -- reword HEAD (human-only; --amend stays on the AI deny list) -----------
+    def _edit_message(self, sha: str) -> None:
+        """Load a commit's message into the composer for amending (HEAD only)."""
+        if sha == WORKDIR:
+            return
+        if sha != head_sha(self.repo):
+            self._toast("Only the last commit can be reworded safely.")
+            return
+        _c, msg = run_git(self.repo, ["show", "-s", "--format=%B", sha])
+        self.commit_panel.enter_amend(sha, msg)
+
+    def _head_is_pushed(self) -> bool:
+        """True if HEAD is already contained in the upstream branch."""
+        code, up = run_git(self.repo, ["rev-parse", "--abbrev-ref", "@{upstream}"])
+        if code != 0:
+            return False
+        code, _ = run_git(self.repo, ["merge-base", "--is-ancestor", "HEAD", up.strip()])
+        return code == 0
+
+    def _do_amend(self, sha: str, subject: str, body: str) -> None:
+        subject = subject.strip()
+        if not subject:
+            self._toast("Enter a commit summary on the first line.")
+            return
+        if sha != head_sha(self.repo):
+            self._toast("HEAD has moved since you started editing — cancelled.")
+            self.commit_panel.exit_amend()
+            return
+        text = f"Rewrite the message of {sha[:7]}?\n\nOnly the message changes; staged files are left alone."
+        if self._head_is_pushed():
+            text += ("\n\nThis commit has already been pushed. Amending gives it a new "
+                     "sha, and the next push will need --force.")
+        if not self._confirm("Amend commit message", text):
+            return
+        # --only: never fold the index into the amended commit.
+        args = ["commit", "--amend", "--only", "-m", subject]
+        if body:
+            args += ["-m", body]
+        code, out = run_git(self.repo, args)
+        self.terminal._append("$ git " + " ".join(args) + "\n" + out + "\n")
+        if code == 0:
+            self.commit_panel.exit_amend()
+            self._toast("Message amended.")
         self.refresh()
 
     def _stage_all(self) -> None:
@@ -2011,6 +2104,7 @@ class MainWindow(QMainWindow):
         confirm before acting and are never exposed to the AI.
         """
         menu = QMenu(self)
+        menu.setToolTipsVisible(True)
         entries: list = []
 
         if isinstance(item, Row):
@@ -2025,6 +2119,8 @@ class MainWindow(QMainWindow):
                 ]
             else:
                 entries = [
+                    ("Edit message…", lambda: self._edit_message(sha), False),
+                    (None, None, False),
                     ("Copy SHA", lambda: self._copy(sha), False),
                     ("Copy message", lambda: self._copy_message(sha), False),
                     ("View diff", lambda: self.detail.show_commit(sha), False),
@@ -2055,6 +2151,10 @@ class MainWindow(QMainWindow):
                 menu.addSeparator()
                 continue
             act = menu.addAction(label)
+            if label == "Edit message…" and isinstance(item, Row) \
+                    and item.commit.sha != head_sha(self.repo):
+                act.setEnabled(False)
+                act.setToolTip("Only the last commit can be reworded safely")
             if destructive:
                 act.setIcon(self.style().standardIcon(
                     self.style().StandardPixmap.SP_MessageBoxWarning))

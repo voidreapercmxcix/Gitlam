@@ -50,7 +50,15 @@ Pop with an empty stash, Commit until something is staged and a summary is typed
 
 - Working-tree node → Commit, Stage all, Unstage all, Discard changes.
 - Working-tree file → Stage/Unstage, Discard file, Open, Copy path.
-- Past commit → Copy SHA, Copy message, View diff.
+- Past commit → Edit message… (HEAD only), Copy SHA, Copy message, View diff.
+
+**Reword the last commit.** Right-click (or double-click) the HEAD commit → Edit
+message… loads its message into the composer, which switches to amend mode
+(`AMEND <sha> · MESSAGE ONLY`, Amend + Cancel buttons, Escape cancels). Amend runs
+`git commit --amend --only`, so whatever is staged stays staged and is not folded
+in. Older commits are greyed out — rewording them means rebasing everything after
+them. If HEAD is already on the upstream, the confirm dialog says the next push
+will need `--force`.
 
 Destructive actions (Discard) always confirm first. "Discard changes" reverts
 tracked files only and leaves untracked files alone, so it can't wipe new files
