@@ -51,7 +51,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from PyQt6.QtCore import (
-    QEvent, QObject, QPointF, QProcess, QRectF, QSize, Qt, QThread, pyqtSignal,
+    QEvent, QObject, QPointF, QProcess, QRectF, QSettings, QSize, Qt, QThread,
+    pyqtSignal,
 )
 from PyQt6.QtGui import (
     QAction,
@@ -1674,6 +1675,7 @@ class MainWindow(QMainWindow):
         self.action_runner.finished.connect(lambda _c: self.refresh())
 
         self._build_toolbar()
+        remember_repo(repo)
         self.refresh()
 
     # -- toolbar ------------------------------------------------------------
@@ -1901,6 +1903,7 @@ class MainWindow(QMainWindow):
     def _switch_repo(self, path: str) -> None:
         path = os.path.realpath(path)
         self.repo = path
+        remember_repo(path)
         self.expanded.clear()
         self.detail.set_repo(path)
         self.terminal.set_repo(path)
@@ -2050,6 +2053,14 @@ class MainWindow(QMainWindow):
         self._update_action_states(head)
         self._update_lock_button()
         self.setWindowTitle(f"Gitlam — {os.path.basename(self.repo)}")
+        # The detail pane only repainted on a row click, so after an action
+        # (commit, stash, clear locks) it kept showing the previous state —
+        # most visibly the old "uncommitted changes" text after a commit
+        # removed the WIP node. Re-show whatever the tree is now.
+        if wip is not None:
+            self.detail.show_workdir()
+        elif self.graph.head_sha:
+            self.detail.show_commit(self.graph.head_sha)
 
     def _update_action_states(self, head_line: str) -> None:
         """Grey out actions that cannot do anything right now."""
@@ -2293,11 +2304,30 @@ class MainWindow(QMainWindow):
 # Entry point                                                                 #
 # --------------------------------------------------------------------------- #
 
+def _settings() -> QSettings:
+    return QSettings("LamSystems", "Gitlam")
+
+
+def remember_repo(path: str) -> None:
+    _settings().setValue("last_repo", os.path.realpath(path))
+
+
+def last_repo() -> Optional[str]:
+    v = _settings().value("last_repo", "", type=str)
+    return v if v and is_git_repo(v) else None
+
+
 def resolve_repo(argv: list[str]) -> Optional[str]:
+    """Explicit path, then the shell's cwd (terminal launch inside a repo),
+    then the repo opened last time (menu/desktop launch, where cwd is $HOME),
+    then Gitlam's own folder as the final fallback."""
     if len(argv) > 1 and is_git_repo(argv[1]):
         return os.path.realpath(argv[1])
     if is_git_repo(os.getcwd()):
         return os.path.realpath(os.getcwd())
+    saved = last_repo()
+    if saved:
+        return saved
     here = os.path.dirname(os.path.realpath(__file__))
     if is_git_repo(here):
         return here
