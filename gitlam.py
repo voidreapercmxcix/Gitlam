@@ -84,6 +84,7 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QTabBar,
     QTextEdit,
     QToolBar,
     QVBoxLayout,
@@ -1605,9 +1606,16 @@ def git_process_touching(repo: str) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 
 class MainWindow(QMainWindow):
-    def __init__(self, repo: str) -> None:
+    def __init__(self, repos: list[str], active: int = 0) -> None:
         super().__init__()
+        if isinstance(repos, str):          # single path still accepted
+            repos = [repos]
+        repos = [os.path.realpath(r) for r in repos] or [os.getcwd()]
+        active = max(0, min(active, len(repos) - 1))
+        repo = repos[active]
         self.repo = repo
+        # Per-tab memory of expanded rows, keyed by repo path.
+        self._tab_expanded: dict[str, set[str]] = {}
         self.setWindowTitle(f"Gitlam — {repo}")
         self.resize(1200, 780)
 
@@ -1667,7 +1675,28 @@ class MainWindow(QMainWindow):
         for sp in (top, right, bottom, outer):
             sp.setHandleWidth(6)
 
-        self.setCentralWidget(outer)
+        # Repo tabs above the panes. One set of panes; a tab click re-points
+        # them at that repo (same path Open Repo always took).
+        self.tabs = QTabBar()
+        self.tabs.setTabsClosable(True)
+        self.tabs.setExpanding(False)
+        self.tabs.setDocumentMode(True)
+        self.tabs.setElideMode(Qt.TextElideMode.ElideMiddle)
+        self.tabs.blockSignals(True)
+        for r in repos:
+            self._add_tab(r)
+        self.tabs.setCurrentIndex(active)
+        self.tabs.blockSignals(False)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        self.tabs.tabCloseRequested.connect(self._on_tab_close)
+
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.tabs)
+        cl.addWidget(outer, 1)
+        self.setCentralWidget(central)
 
         # Toolbar for streamed actions -------------------------------------
         self.action_runner = GitProcess(repo)
@@ -1675,7 +1704,8 @@ class MainWindow(QMainWindow):
         self.action_runner.finished.connect(lambda _c: self.refresh())
 
         self._build_toolbar()
-        remember_repo(repo)
+        # Tabs are saved on open/close/switch, not here, so a test harness
+        # constructing a window doesn't overwrite the user's saved set.
         self.refresh()
 
     # -- toolbar ------------------------------------------------------------
@@ -1900,16 +1930,82 @@ class MainWindow(QMainWindow):
         ):
             self._action(["reset", "--soft", "HEAD@{1}"])
 
+    def _busy(self) -> bool:
+        return self.action_runner.busy() or self.terminal.runner.busy()
+
     def _switch_repo(self, path: str) -> None:
+        """Re-point every pane at `path`. Called by the tab bar; everything
+        else goes through _open_tab so the tab strip stays the source of
+        truth for which repos are open."""
         path = os.path.realpath(path)
+        self._tab_expanded[self.repo] = set(self.expanded)
         self.repo = path
-        remember_repo(path)
-        self.expanded.clear()
+        self.expanded = set(self._tab_expanded.get(path, ()))
         self.detail.set_repo(path)
         self.terminal.set_repo(path)
         self.ai.set_repo(path)
         self.action_runner.repo = path
         self.refresh()
+
+    def _tab_index(self, path: str) -> int:
+        path = os.path.realpath(path)
+        for i in range(self.tabs.count()):
+            if self.tabs.tabData(i) == path:
+                return i
+        return -1
+
+    def _add_tab(self, path: str) -> int:
+        path = os.path.realpath(path)
+        i = self._tab_index(path)
+        if i >= 0:
+            return i
+        i = self.tabs.addTab(os.path.basename(path.rstrip("/")) or path)
+        self.tabs.setTabData(i, path)
+        self.tabs.setTabToolTip(i, path)
+        return i
+
+    def _open_tab(self, path: str) -> None:
+        """Open `path` in a tab (or jump to its tab) and make it active."""
+        i = self._add_tab(path)
+        if i == self.tabs.currentIndex():
+            self._switch_repo(path)      # same tab, e.g. just initialised
+        else:
+            self.tabs.setCurrentIndex(i)  # -> _on_tab_changed
+        self._save_tabs()
+
+    def _on_tab_changed(self, idx: int) -> None:
+        if idx < 0:
+            return
+        path = self.tabs.tabData(idx)
+        if not path or path == self.repo:
+            return
+        if self._busy():
+            # Block the switch while git is running; snap the bar back.
+            self._toast("A git command is still running — wait for it before switching repo.")
+            back = self._tab_index(self.repo)
+            if back >= 0:
+                self.tabs.blockSignals(True)
+                self.tabs.setCurrentIndex(back)
+                self.tabs.blockSignals(False)
+            return
+        self._switch_repo(path)
+        self._save_tabs()
+
+    def _on_tab_close(self, idx: int) -> None:
+        if self.tabs.count() <= 1:
+            self._toast("Can't close the last repo tab.")
+            return
+        if self._busy():
+            self._toast("A git command is still running — wait for it before closing a tab.")
+            return
+        path = self.tabs.tabData(idx)
+        self._tab_expanded.pop(path, None)
+        self.tabs.removeTab(idx)      # if it was current, Qt picks a neighbour
+        self._save_tabs()             # -> _on_tab_changed switches the panes
+
+    def _save_tabs(self) -> None:
+        paths = [self.tabs.tabData(i) for i in range(self.tabs.count())]
+        save_tabs([p for p in paths if p], self.tabs.currentIndex())
 
     def _open_repo(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Open repository", self.repo)
@@ -1922,7 +2018,7 @@ class MainWindow(QMainWindow):
             ):
                 self._init_repo(path)
             return
-        self._switch_repo(path)
+        self._open_tab(path)
 
     def _init_repo(self, path: str = "") -> None:
         """git init a folder, drop the repo template in, open it."""
@@ -1934,7 +2030,7 @@ class MainWindow(QMainWindow):
                 return
         path = os.path.realpath(path)
         if is_git_repo(path):
-            self._switch_repo(path)
+            self._open_tab(path)
             self._toast("Already a git repository — opened it.")
             return
 
@@ -1959,7 +2055,7 @@ class MainWindow(QMainWindow):
             return
 
         written, skipped, found = apply_repo_template(path, project)
-        self._switch_repo(path)
+        self._open_tab(path)
         if not found:
             self._toast(f"Initialised. Template folder not found: {REPO_TEMPLATE_DIR}")
         else:
@@ -2308,30 +2404,43 @@ def _settings() -> QSettings:
     return QSettings("LamSystems", "Gitlam")
 
 
-def remember_repo(path: str) -> None:
-    _settings().setValue("last_repo", os.path.realpath(path))
+def save_tabs(paths: list[str], active: int) -> None:
+    st = _settings()
+    st.setValue("tabs", [os.path.realpath(p) for p in paths])
+    st.setValue("active_tab", int(active))
 
 
-def last_repo() -> Optional[str]:
-    v = _settings().value("last_repo", "", type=str)
-    return v if v and is_git_repo(v) else None
+def load_tabs() -> tuple[list[str], int]:
+    """Saved tabs, minus any folder that is no longer a git repo."""
+    st = _settings()
+    raw = st.value("tabs", [], type=list) or []
+    paths: list[str] = []
+    for p in raw:
+        p = os.path.realpath(str(p))
+        if is_git_repo(p) and p not in paths:
+            paths.append(p)
+    active = st.value("active_tab", 0, type=int)
+    return paths, max(0, min(active, len(paths) - 1)) if paths else 0
 
 
-def resolve_repo(argv: list[str]) -> Optional[str]:
-    """Explicit path, then the shell's cwd (terminal launch inside a repo),
-    then the repo opened last time (menu/desktop launch, where cwd is $HOME),
-    then Gitlam's own folder as the final fallback."""
+def resolve_repos(argv: list[str]) -> tuple[list[str], int]:
+    """Tabs to open and which is active: the saved set, plus a path given on
+    the command line (opened and made active). With nothing saved, fall back
+    to the shell's cwd if it is a repo, else Gitlam's own folder."""
+    paths, active = load_tabs()
     if len(argv) > 1 and is_git_repo(argv[1]):
-        return os.path.realpath(argv[1])
+        p = os.path.realpath(argv[1])
+        if p not in paths:
+            paths.append(p)
+        active = paths.index(p)
+    if paths:
+        return paths, active
     if is_git_repo(os.getcwd()):
-        return os.path.realpath(os.getcwd())
-    saved = last_repo()
-    if saved:
-        return saved
+        return [os.path.realpath(os.getcwd())], 0
     here = os.path.dirname(os.path.realpath(__file__))
     if is_git_repo(here):
-        return here
-    return None
+        return [here], 0
+    return [], 0
 
 
 # Pane separators: each splitter handle is 6px wide (comfortable to grab) with a
@@ -2351,14 +2460,14 @@ def main() -> None:
     app.setStyle("Fusion")
     app.setStyleSheet(SPLITTER_QSS)
 
-    repo = resolve_repo(sys.argv)
+    repos, active = resolve_repos(sys.argv)
     init_target = None
-    if repo is None:
+    if not repos:
         picked = QFileDialog.getExistingDirectory(None, "Open a git repository")
         if not picked:
             return
         if is_git_repo(picked):
-            repo = os.path.realpath(picked)
+            repos, active = [os.path.realpath(picked)], 0
         else:
             ans = QMessageBox.question(
                 None, "Gitlam",
@@ -2371,9 +2480,9 @@ def main() -> None:
             # Open the window on the folder as-is; the init flow runs inside
             # it so its output lands in the terminal pane like any action.
             init_target = os.path.realpath(picked)
-            repo = init_target
+            repos, active = [init_target], 0
 
-    win = MainWindow(repo)
+    win = MainWindow(repos, active)
     win.show()
     if init_target:
         win._init_repo(init_target)
