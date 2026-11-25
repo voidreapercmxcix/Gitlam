@@ -1945,6 +1945,9 @@ class MainWindow(QMainWindow):
         self.terminal.set_repo(path)
         self.ai.set_repo(path)
         self.action_runner.repo = path
+        # The composer belongs to one repo: drop any amend in progress and any
+        # half-typed message, so nothing written for one repo lands in another.
+        self.commit_panel.exit_amend()
         self.refresh()
 
     def _tab_index(self, path: str) -> int:
