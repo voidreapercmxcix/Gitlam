@@ -87,7 +87,7 @@ needs the human judgement that nothing legitimate is running.
 
 The bottom-right pane is a natural-language git assistant. You type plain English;
 a local model turns it into git commands. Every command runs through the
-`lmstudio-commander` gate — the same gate LM Studio uses — so there is no path to a
+`lmstudio-commander` gate — the same gate lamsystems-gui uses — so there is no path to a
 raw shell around it.
 
 The assistant is constrained to **safe** git verbs (status, log, diff, branch,
@@ -104,7 +104,7 @@ tool-capable model loaded; otherwise it just says so.
 - Linux with `git` on `PATH`.
 - Python 3.10+.
 - PyQt6 (`pip install --user PyQt6`).
-- *(AI pane only)* LM Studio with its local server on, plus the
+- *(AI pane only)* lamsystems-gui with its local server on, plus the
   `lmstudio-commander` MCP server.
 
 ## Install & run
@@ -140,7 +140,7 @@ Gitlam is one file. It never reimplements git — it shells out and renders:
   between consecutive commit rows and span straight through any file rows in
   between.
 - **The AI pane** spawns its own `lmstudio-commander` instance over MCP stdio and
-  runs a tool-calling loop against LM Studio, exposing a single gated `git` tool.
+  runs a tool-calling loop against lamsystems-gui, exposing a single gated `git` tool.
 
 ## Verifying
 

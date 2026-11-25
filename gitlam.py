@@ -96,11 +96,11 @@ from PyQt6.QtWidgets import (
 # --------------------------------------------------------------------------- #
 
 # The lmstudio-commander MCP server (the AI gate). Launch via its own venv so
-# its dependencies resolve. This is the same server LM Studio uses.
+# its dependencies resolve. This is the same server lamsystems-gui uses.
 COMMANDER_PY = "/home/lam/Documents/Lmstudio-commander/lmstudio-commander/.venv/bin/python"
 COMMANDER_ARGS = ["-m", "lmstudio_commander"]
 
-# LM Studio's local OpenAI-compatible server (Developer tab -> server on).
+# lamsystems-gui's local OpenAI-compatible server.
 LMSTUDIO_BASE = "http://localhost:1234/v1"
 
 # Files copied into a freshly initialised repo by "Init Repo…". Read-only:
@@ -1293,7 +1293,7 @@ class AiWorker(QThread):
         self.repo = repo
         self.prompt = prompt
 
-    # -- LM Studio (OpenAI-compatible) helpers ------------------------------
+    # -- lamsystems-gui (OpenAI-compatible) helpers -------------------------
     def _model_id(self) -> str:
         try:
             with urllib.request.urlopen(LMSTUDIO_BASE + "/models", timeout=5) as r:
@@ -1368,8 +1368,8 @@ class AiWorker(QThread):
         try:
             model = self._model_id()
         except Exception:
-            self.chunk.emit("[AI unavailable] Could not reach LM Studio at "
-                            f"{LMSTUDIO_BASE}. Turn the server on (Developer tab).\n")
+            self.chunk.emit("[AI unavailable] Could not reach lamsystems-gui at "
+                            f"{LMSTUDIO_BASE}. Start lamsystems-gui and its local server.\n")
             self.done.emit()
             return
 
@@ -1383,7 +1383,7 @@ class AiWorker(QThread):
         try:
             self._loop(mcp, model)
         except urllib.error.URLError as exc:
-            self.chunk.emit(f"[AI error] LM Studio request failed: {exc}\n")
+            self.chunk.emit(f"[AI error] lamsystems-gui request failed: {exc}\n")
         except Exception as exc:
             self.chunk.emit(f"[AI error] {exc}\n")
         finally:
@@ -1475,7 +1475,7 @@ class AiPane(QWidget):
             "Plain-English git. Runs safe git verbs only, through the "
             "commander gate.\nCannot discard, reset, rebase or clear locks."
         )
-        self.title = pane_title("Assistant  ·  LM Studio: checking…")
+        self.title = pane_title("Assistant  ·  lamsystems-gui: checking…")
         self.input = QLineEdit()
         self.input.setPlaceholderText("Ask the git assistant…")
         self.input.returnPressed.connect(self._ask)
@@ -1498,7 +1498,7 @@ class AiPane(QWidget):
         self.check_server()
 
     def check_server(self) -> None:
-        """Ask LM Studio what is loaded, off the UI thread; update the title."""
+        """Ask lamsystems-gui what is loaded, off the UI thread; update the title."""
         if self._probe and self._probe.isRunning():
             return
         self._probe = LmStudioProbe()
@@ -1506,12 +1506,12 @@ class AiPane(QWidget):
         self._probe.start()
 
     def _set_status(self, model: str) -> None:
-        # LM Studio may report a model as its full path; show the file name.
+        # The server may report a model as its full path; show the file name.
         name = os.path.basename(model.rstrip("/"))
         for ext in (".gguf", ".GGUF"):
             if name.endswith(ext):
                 name = name[: -len(ext)]
-        state = f"LM Studio: {name}" if name else "LM Studio: not running"
+        state = f"lamsystems-gui: {name}" if name else "lamsystems-gui: not running"
         self.title.setText(f"Assistant  ·  {state}".upper())
         self.title.setToolTip(model)
 
