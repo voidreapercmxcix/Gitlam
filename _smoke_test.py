@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: PolyForm-Shield-1.0.0
+# Copyright (c) 2026 James
 """Offscreen smoke test for gitlam. Run: python3 _smoke_test.py
 Exercises graph layout, expandable tree, staging, diffs, commit rules, the AI
 allowlist, context-menu plumbing, and discard safety — no display, no real
@@ -65,7 +67,13 @@ if real:
     assert any(p.endswith("README.md") for _s, p in root_cf), root_cf
     print("commit detail + commit_files: OK")
 
-# 4) Working tree (repo is dirty).
+# 4) Working tree. A clean checkout has nothing to show, so drop in an untracked
+#    probe file for steps 4-6 and remove it straight after.
+smoke_probe = os.path.join(HERE, ".__gitlam_smoke_probe")
+with open(smoke_probe, "w") as fh:
+    fh.write("probe\n")
+import atexit
+atexit.register(lambda: os.path.exists(smoke_probe) and os.remove(smoke_probe))
 wf = G.workdir_files(HERE)
 assert wf and all("status" in f and "staged" in f for f in wf)
 print("workdir_files: OK (%d files)" % len(wf))
@@ -84,6 +92,7 @@ print("expandable tree: OK (%d file rows under WIP)" % len(file_rows))
 win.detail.show_file_diff(file_rows[0])
 assert win.detail.toPlainText().strip() and win.detail.highlighter is not None
 print("diff view: OK")
+os.remove(smoke_probe)
 
 # 6b) Init Repo: template copy fills the three init placeholders, never
 #     overwrites an existing file, and tolerates a missing template folder.
@@ -104,6 +113,8 @@ txt = open(os.path.join(rdir, "CLAUDE.md")).read()
 assert "Proj X" in txt and os.path.basename(rdir) in txt and "<command>" in txt
 assert open(os.path.join(rdir, "STATUS.md")).read() == "keep me\n"
 G.REPO_TEMPLATE_DIR = "/definitely/not/here"
+assert G.apply_repo_template(rdir, "x") == ([], [], False)
+G.REPO_TEMPLATE_DIR = ""            # the shipped default: no template set
 assert G.apply_repo_template(rdir, "x") == ([], [], False)
 G.REPO_TEMPLATE_DIR = _saved
 shutil.rmtree(tdir); shutil.rmtree(rdir)
@@ -182,7 +193,9 @@ finally:
 
 # 11) Pane separators: stylesheet applies cleanly, handles are 6px, renders OK.
 app.setStyleSheet(G.SPLITTER_QSS)
-outer = win.centralWidget()          # the outer vertical splitter
+from PyQt6.QtWidgets import QSplitter
+central = win.centralWidget()        # tab bar on top, outer vertical splitter below
+outer = next(s for s in central.findChildren(QSplitter) if s.parent() is central)
 assert outer.handleWidth() == 6, outer.handleWidth()
 top = outer.widget(0)                # top horizontal splitter (graph | right)
 assert top.handleWidth() == 6, top.handleWidth()

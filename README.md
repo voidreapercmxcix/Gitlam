@@ -4,7 +4,7 @@ A standalone, un-gated, GitKraken-style git GUI. It's a thin visual shell over t
 git CLI: poll git, render the output, and give you buttons that run git commands.
 Git does the work — this is just the cockpit around it.
 
-## Why this exis
+## Why this exists
 
 GitKraken paywalls basic, everyday power behind a subscription. Gitlam is a small,
 local, no-account, no-paywall alternative that does the graph, the staging, the
@@ -65,11 +65,12 @@ tracked files only and leaves untracked files alone, so it can't wipe new files
 you haven't committed yet.
 
 **Init Repo.** Point it at a plain folder and Gitlam runs `git init` there, then
-drops the repo template (`CLAUDE.md`, `STATUS.md` from `REPO_TEMPLATE_DIR`, set
-near the top of `gitlam.py`) into the root with `<PROJECT NAME>`,
+drops your repo template (every file in the folder set as `repo_template_dir`,
+see Configuration) into the root with `<PROJECT NAME>`,
 `<REPO FOLDER NAME>` and `<YYYY-MM-DD>` filled in. Existing files are never
 overwritten, the template folder is never written to, and no first commit is
 made for you — the new files appear under the working-tree node, ready to stage.
+With no template folder set, Init Repo still runs `git init` and just skips the template.
 Picking a non-repo folder in **Open Repo…** or at startup offers the same.
 
 ## Clear locks — the point of the app
@@ -87,25 +88,27 @@ needs the human judgement that nothing legitimate is running.
 
 The bottom-right pane is a natural-language git assistant. You type plain English;
 a local model turns it into git commands. Every command runs through the
-`lmstudio-commander` gate — the same gate lamsystems-gui uses — so there is no path to a
-raw shell around it.
+[Lamsystems-commander](https://github.com/voidreapercmxcix/Lamsystems-commander)
+gate, so there is no path to a raw shell around it.
 
 The assistant is constrained to **safe** git verbs (status, log, diff, branch,
 checkout, merge, stash, add, commit, fetch, pull, push). It **cannot** discard
 changes, reset, rebase, revert, cherry-pick, amend, force-push, or clear locks —
 those stay human-only, behind buttons and confirm dialogs.
 
-The four non-AI panes need nothing external. The assistant only works when LM
-Studio's local server is running (Developer tab → server, port `1234`) with a
-tool-capable model loaded; otherwise it just says so.
+The four non-AI panes need nothing external. The assistant is off until you set it
+up (see Configuration). It then needs a local OpenAI-compatible server on
+`http://localhost:1234/v1` (LM Studio's default: Developer tab → server) with a
+tool-capable model loaded; otherwise it just says so. The pane title calls that
+server "lamsystems-gui", which is the author's own; LM Studio works the same.
 
 ## Requirements
 
 - Linux with `git` on `PATH`.
 - Python 3.10+.
 - PyQt6 (`pip install --user PyQt6`).
-- *(AI pane only)* lamsystems-gui with its local server on, plus the
-  `lmstudio-commander` MCP server.
+- *(AI pane only)* a local OpenAI-compatible server on port `1234` (LM Studio or
+  similar), plus the Lamsystems-commander MCP server.
 
 ## Install & run
 
@@ -118,13 +121,21 @@ With no argument, Gitlam opens the repo in the current directory (or the folder 
 lives in), and otherwise prompts you to pick one. Use **Open Repo…** to switch
 repos at any time.
 
-If you use the AI pane, set the two paths near the top of `gitlam.py` to match your
-machine:
+## Configuration
 
-```python
-COMMANDER_PY  = ".../lmstudio-commander/.venv/bin/python"
-COMMANDER_ARGS = ["-m", "lmstudio_commander"]
-LMSTUDIO_BASE = "http://localhost:1234/v1"
+Everything works with no setup except two optional features, which stay off until
+you point them at your own folders. Add the lines you want under `[General]` in
+`~/.config/LamSystems/Gitlam.conf` (create the file if it isn't there) and restart
+Gitlam:
+
+```ini
+[General]
+; AI pane: the python inside your Lamsystems-commander venv
+commander_python=/path/to/Lamsystems-commander/.venv/bin/python
+; AI pane, optional: the module to launch (this is the default)
+commander_module=lamsystems_commander
+; Init Repo: a folder of template files to copy into new repos
+repo_template_dir=/path/to/your/repo-template
 ```
 
 ## How it works
@@ -139,8 +150,9 @@ Gitlam is one file. It never reimplements git — it shells out and renders:
   snapshots; file rows are inserted beneath expanded commits; edges are drawn
   between consecutive commit rows and span straight through any file rows in
   between.
-- **The AI pane** spawns its own `lmstudio-commander` instance over MCP stdio and
-  runs a tool-calling loop against lamsystems-gui, exposing a single gated `git` tool.
+- **The AI pane** spawns its own Lamsystems-commander instance over MCP stdio and
+  runs a tool-calling loop against the local model server, exposing a single gated
+  `git` tool.
 
 ## Verifying
 
@@ -161,8 +173,8 @@ language syntax highlighting.
 
 ## License
 
-Personal project by James. Use it, hack on it, make it yours.
-x
-z
-dirty
-dirty
+Gitlam is source-available under the [PolyForm Shield License 1.0.0](LICENSE.md).
+You can use it, change it and share it for any purpose except building something
+that competes with it. It is not open source in the OSI sense.
+
+Required Notice: Copyright (c) 2026 James (https://github.com/voidreapercmxcix)

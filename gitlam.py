@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: PolyForm-Shield-1.0.0
+# Copyright (c) 2026 James
 """
 Gitlam — a standalone, un-gated GitKraken-style git GUI.
 
@@ -28,14 +30,15 @@ verb, so it is deliberately absent from the terminal and from the AI pane.
 
 AI pane
 -------
-Issues git commands through the lmstudio-commander MCP server (the same gate LM
-Studio uses). Every command is checked by that gate before it runs; there is no
-path to a raw shell around it. The AI is constrained to git verbs, and lock
+Optional. Issues git commands through the Lamsystems-commander MCP server and a
+local OpenAI-compatible model server. Every command is checked by that gate
+before it runs; there is no path to a raw shell around it. The pane stays off
+until `commander_python` is set (see README, Configuration). The AI is constrained to git verbs, and lock
 clearing is excluded by construction (it is not a git command, and the gate
 blocks `rm`/`find -delete` anyway).
 
 Run:  python3 gitlam.py [/path/to/repo]
-Deps: PyQt6  (already installed --user for this machine's python3)
+Deps: PyQt6  (pip install --user PyQt6)
 """
 
 from __future__ import annotations
@@ -95,20 +98,25 @@ from PyQt6.QtWidgets import (
 # Configuration                                                               #
 # --------------------------------------------------------------------------- #
 
-# The lmstudio-commander MCP server (the AI gate). Launch via its own venv so
-# its dependencies resolve. This is the same server lamsystems-gui uses.
-COMMANDER_PY = "/home/lam/Documents/Lmstudio-commander/lmstudio-commander/.venv/bin/python"
-COMMANDER_ARGS = ["-m", "lmstudio_commander"]
+def _user_setting(key: str, default: str = "") -> str:
+    """A per-user setting from ~/.config/LamSystems/Gitlam.conf (see README)."""
+    value = QSettings("LamSystems", "Gitlam").value(key, default)
+    return str(value or default).strip()
 
-# lamsystems-gui's local OpenAI-compatible server.
+
+# The Lamsystems-commander MCP server (the AI gate), launched with the python
+# from its own venv so its dependencies resolve. Empty by default: the AI pane
+# stays off until `commander_python` is set in the settings file.
+COMMANDER_PY = _user_setting("commander_python")
+COMMANDER_ARGS = ["-m", _user_setting("commander_module", "lamsystems_commander")]
+
+# The local OpenAI-compatible model server (LM Studio's default address).
 LMSTUDIO_BASE = "http://localhost:1234/v1"
 
 # Files copied into a freshly initialised repo by "Init Repo…". Read-only:
-# Gitlam never writes into this folder. Missing folder => init still works,
-# just without the template.
-REPO_TEMPLATE_DIR = (
-    "/home/lam/Documents/Master!!-DO-NOT-TOUCH-without-permission/repo-template"
-)
+# Gitlam never writes into this folder. Empty by default: init still works,
+# just without a template, until `repo_template_dir` is set in the settings file.
+REPO_TEMPLATE_DIR = _user_setting("repo_template_dir")
 
 # Visual constants for the commit graph.
 ROW_H = 28          # pixels per commit row (minimum; grows with the UI font)
@@ -257,7 +265,7 @@ def apply_repo_template(repo: str, project: str) -> tuple[list[str], list[str], 
     placeholders. Returns (written, skipped, template_found). A file that
     already exists in the target is skipped, never overwritten.
     """
-    if not os.path.isdir(REPO_TEMPLATE_DIR):
+    if not REPO_TEMPLATE_DIR or not os.path.isdir(REPO_TEMPLATE_DIR):
         return [], [], False
     subs = template_substitutions(project, os.path.basename(repo.rstrip("/")))
     written: list[str] = []
@@ -1184,7 +1192,7 @@ class CommitPanel(QWidget):
 
 
 # --------------------------------------------------------------------------- #
-# AI pane — natural language -> git, via the lmstudio-commander gate           #
+# AI pane — natural language -> git, via the Lamsystems-commander gate         #
 # --------------------------------------------------------------------------- #
 
 # git subcommands the AI is allowed to invoke through the gate: reads and safe
@@ -1370,6 +1378,13 @@ class AiWorker(QThread):
         except Exception:
             self.chunk.emit("[AI unavailable] Could not reach lamsystems-gui at "
                             f"{LMSTUDIO_BASE}. Start lamsystems-gui and its local server.\n")
+            self.done.emit()
+            return
+
+        if not COMMANDER_PY:
+            self.chunk.emit("[AI unavailable] The commander gate is not set up. Set "
+                            "commander_python in ~/.config/LamSystems/Gitlam.conf "
+                            "(see README, Configuration).\n")
             self.done.emit()
             return
 
@@ -2059,7 +2074,9 @@ class MainWindow(QMainWindow):
 
         written, skipped, found = apply_repo_template(path, project)
         self._open_tab(path)
-        if not found:
+        if not REPO_TEMPLATE_DIR:
+            self._toast("Initialised. No template folder set (repo_template_dir, see README).")
+        elif not found:
             self._toast(f"Initialised. Template folder not found: {REPO_TEMPLATE_DIR}")
         else:
             msg = f"Initialised with {', '.join(written) or 'no new files'}"
