@@ -173,7 +173,7 @@ language syntax highlighting.
 
 ## 
 
-Made with Claude AI Fable5.2
+Made with Claude AI (Opus 5.5 and Fable 5.2)
 
 ## License
 
