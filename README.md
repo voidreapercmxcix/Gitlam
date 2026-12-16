@@ -4,7 +4,7 @@ A standalone, un-gated, GitKraken-style git GUI. It's a thin visual shell over t
 git CLI: poll git, render the output, and give you buttons that run git commands.
 Git does the work — this is just the cockpit around it.
 
-<img width="2991" height="2018" alt="image" src="https://github.com/user-attachments/assets/2dab7528-f196-43a8-8cbe-35eae5dc8127" />
+<img width="2996" height="2034" alt="image" src="https://github.com/user-attachments/assets/785c0c8f-12fe-4c29-8814-39c80283b1e5" />
 
 
 ## Why this exists
