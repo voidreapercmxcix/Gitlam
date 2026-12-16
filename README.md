@@ -12,9 +12,6 @@ diffs, and the commands — for free, on your own machine. GitHub Desktop, gitg,
 and Gittyup are also free and worth a look; Gitlam is the one shaped around my
 workflow (KDE-native, clear-locks button, optional local-LLM assistant).
 
-> It's my "fuck you" to GitKraken and its dumb-arse paywalls on GUI/bash commands.
-> — James
-
 That's the honest motivation. Everything here runs locally against your repos with
 no login, no trial, and no gated features.
 
