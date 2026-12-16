@@ -171,6 +171,10 @@ per-verb history operations (reset/rebase/revert/amend/cherry-pick) as human-onl
 confirm-gated menu items; interactive rebase; per-hunk staging; and diff-side
 language syntax highlighting.
 
+## 
+
+Made with Claude AI Fable5.2
+
 ## License
 
 Gitlam is source-available under the [PolyForm Shield License 1.0.0](LICENSE.md).
